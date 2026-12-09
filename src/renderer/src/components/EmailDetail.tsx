@@ -141,8 +141,8 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
         </div>
       )}
 
-      <div className="h-[46px] app-drag px-5 flex items-center justify-between border-b border-[var(--separator)] shrink-0">
-        <div className="flex items-center gap-1 app-no-drag">
+      <div className="min-h-[46px] app-drag px-4 flex flex-wrap items-center justify-between gap-y-1 border-b border-[var(--separator)] shrink-0">
+        <div className="flex flex-wrap items-center gap-1 app-no-drag">
           <button
             onClick={() => onReply(email)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors"
@@ -173,7 +173,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-1 app-no-drag">
+        <div className="flex flex-wrap items-center gap-1 app-no-drag">
           <button
             onClick={() => onTriageOne(email)}
             disabled={busy}
@@ -249,8 +249,8 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-7 py-6">
-        <div className="max-w-[700px] mx-auto space-y-5">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 md:px-7 py-5">
+        <div className="w-full max-w-[min(1200px,100%)] mx-auto space-y-4">
           <div className="space-y-2.5">
             <div className="flex items-start justify-between gap-3">
               <h1 className="text-[20px] font-semibold leading-snug tracking-tight select-text break-words [overflow-wrap:anywhere]">
@@ -388,7 +388,8 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
                 title="email-html-content"
                 sandbox="allow-popups"
                 srcDoc={sanitizedHtmlDoc}
-                className="w-full min-h-[420px] rounded-lg bg-white border border-[var(--separator)]"
+                className="w-full rounded-lg bg-white border border-[var(--separator)]"
+                style={{ height: 'max(420px, calc(100vh - 320px))' }}
               />
             ) : (
               <div className="whitespace-pre-wrap text-[14px] leading-7 text-[var(--label)] break-words">

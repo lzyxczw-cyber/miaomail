@@ -70,7 +70,7 @@ export const EmailList: React.FC<EmailListProps> = ({
   backfilling
 }) => {
   return (
-    <section className="w-[340px] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg)]">
+    <section className="w-[clamp(272px,28vw,380px)] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg)]">
       <div className="h-[46px] app-drag px-3.5 flex items-center justify-between border-b border-[var(--separator)] shrink-0">
         <h2 className="text-[14px] font-semibold truncate">{title}</h2>
         <div className="flex items-center gap-1 app-no-drag">

@@ -221,6 +221,7 @@ export class DatabaseService {
     this.addColumnIfMissing('emails', 'uid_validity', 'TEXT')
     this.addColumnIfMissing('drafts', 'bcc_addresses', "TEXT NOT NULL DEFAULT ''")
     this.addColumnIfMissing('drafts', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'")
+    this.addColumnIfMissing('drafts', 'body_html', "TEXT NOT NULL DEFAULT ''")
     this.addColumnIfMissing('drafts', 'imap_uid', 'INTEGER')
     this.addColumnIfMissing('drafts', 'imap_folder', 'TEXT')
     this.db.run('CREATE INDEX IF NOT EXISTS idx_emails_deleted ON emails(is_deleted, folder)')
@@ -1234,6 +1235,7 @@ export class DatabaseService {
       bccAddresses: String(row.bcc_addresses || ''),
       subject: String(row.subject || ''),
       body: String(row.body || ''),
+      bodyHtml: String(row.body_html || ''),
       inReplyToEmailId: row.in_reply_to_email_id ? String(row.in_reply_to_email_id) : null,
       createdBy: String(row.created_by) as Draft['createdBy'],
       attachments,
@@ -1264,6 +1266,7 @@ export class DatabaseService {
     bccAddresses?: string
     subject: string
     body: string
+    bodyHtml?: string
     inReplyToEmailId?: string | null
     createdBy?: Draft['createdBy']
     attachments?: EmailAttachment[]
@@ -1275,7 +1278,7 @@ export class DatabaseService {
     if (existing) {
       this.runSql(
         `UPDATE drafts SET account_id = ?, to_addresses = ?, cc_addresses = ?, bcc_addresses = ?,
-          subject = ?, body = ?, in_reply_to_email_id = COALESCE(?, in_reply_to_email_id),
+          subject = ?, body = ?, body_html = ?, in_reply_to_email_id = COALESCE(?, in_reply_to_email_id),
           attachments_json = ?, updated_at = ? WHERE id = ?`,
         [
           input.accountId,
@@ -1284,6 +1287,7 @@ export class DatabaseService {
           input.bccAddresses || '',
           input.subject,
           input.body,
+          input.bodyHtml || '',
           input.inReplyToEmailId || null,
           attachmentsJson,
           now,
@@ -1293,8 +1297,8 @@ export class DatabaseService {
     } else {
       this.runSql(
         `INSERT INTO drafts (id, account_id, to_addresses, cc_addresses, bcc_addresses, subject, body,
-           in_reply_to_email_id, created_by, attachments_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           body_html, in_reply_to_email_id, created_by, attachments_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           input.accountId,
@@ -1303,6 +1307,7 @@ export class DatabaseService {
           input.bccAddresses || '',
           input.subject,
           input.body,
+          input.bodyHtml || '',
           input.inReplyToEmailId || null,
           input.createdBy || 'user',
           attachmentsJson,

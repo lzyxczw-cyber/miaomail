@@ -74,11 +74,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const categories: AiCategory[] = ['important', 'work', 'finance', 'personal', 'notification', 'newsletter', 'other']
 
   return (
-    <aside className="w-[228px] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg-sidebar)] backdrop-blur-xl">
+    <aside className="w-[clamp(196px,17vw,240px)] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg-sidebar)] backdrop-blur-xl">
       <div className="h-[46px] app-drag flex items-center justify-between pl-[76px] pr-3 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <img src={appIcon} alt="喵邮" className="w-5 h-5 shrink-0 rounded-[5px]" draggable={false} />
-          <span className="text-[13px] font-semibold tracking-tight truncate">喵邮</span>
+          <span className="text-[13px] font-semibold tracking-tight truncate hidden xl:inline">喵邮</span>
         </div>
         <button
           onClick={onCompose}

@@ -86,3 +86,92 @@ body,
     transition-duration: 0.01ms !important;
   }
 }
+/* 富文本邮件正文编辑区 */
+.prose-mail:empty:before {
+  content: attr(data-placeholder);
+  color: var(--label-secondary);
+  pointer-events: none;
+}
+
+.prose-mail p {
+  margin: 0 0 8px;
+}
+
+.prose-mail h1 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 12px 0 8px;
+}
+
+.prose-mail h2 {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 10px 0 6px;
+}
+
+.prose-mail h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 8px 0 6px;
+}
+
+.prose-mail blockquote {
+  margin: 8px 0;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--separator);
+  color: var(--label-secondary);
+}
+
+.prose-mail pre {
+  background: var(--bg-secondary);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.prose-mail ul,
+.prose-mail ol {
+  padding-left: 22px;
+  margin: 6px 0;
+}
+
+.prose-mail ul { list-style: disc; }
+.prose-mail ol { list-style: decimal; }
+
+.prose-mail a {
+  color: var(--tint-text);
+  text-decoration: underline;
+}
+
+.prose-mail table {
+  border-collapse: collapse;
+  margin: 10px 0;
+  max-width: 100%;
+}
+
+.prose-mail td,
+.prose-mail th {
+  border: 1px solid var(--separator);
+  padding: 6px 10px;
+  min-width: 48px;
+  vertical-align: top;
+}
+
+.prose-mail th {
+  background: var(--bg-secondary);
+  font-weight: 600;
+}
+
+.prose-mail img {
+  max-width: 100%;
+  height: auto;
+}
+
+.prose-mail hr {
+  border: none;
+  border-top: 1px solid var(--separator);
+  margin: 12px 0;
+}
