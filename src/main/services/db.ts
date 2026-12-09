@@ -52,6 +52,8 @@ export class DatabaseService {
   private saveTimer: NodeJS.Timeout | null = null
   private dirty = false
   private lastSaveError: string | null = null
+  /** MCP Token 明文缓存：钥匙串解密较慢且可能触发系统授权，进程内只解密一次 */
+  private mcpTokenCache: string | null = null
 
   async init(): Promise<void> {
     const userDataDir = app.getPath('userData')
@@ -1512,10 +1514,16 @@ export class DatabaseService {
     if (!config.token) {
       config.token = fallback.token
     } else if (config.token.startsWith('enc:v1:') || config.token.startsWith('plain:v1:')) {
-      try {
-        config.token = decryptSecret(config.token)
-      } catch {
-        config.token = fallback.token
+      if (this.mcpTokenCache) {
+        config.token = this.mcpTokenCache
+      } else {
+        try {
+          config.token = decryptSecret(config.token)
+          this.mcpTokenCache = config.token
+        } catch (err) {
+          // 解密失败（钥匙串被拒绝/不可用）时保持原值，避免悄悄换掉已配置给 Agent 的 Token
+          console.warn('[db] MCP Token 解密失败，将继续使用已存储的值', err instanceof Error ? err.message : err)
+        }
       }
     }
     return config
@@ -1541,6 +1549,7 @@ export class DatabaseService {
       storedToken = next.token
     }
     this.setSettingRaw('mcp_config', JSON.stringify({ ...next, token: storedToken }))
+    this.mcpTokenCache = next.token
     return next
   }
 
