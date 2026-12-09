@@ -197,7 +197,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ? JSON.stringify(
         {
           mcpServers: {
-            'mail-agent': {
+            miaomail: {
               url: mcp.endpointUrl,
               headers: {
                 Authorization: `Bearer ${mcp.token}`
@@ -214,12 +214,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ? JSON.stringify(
         {
           mcpServers: {
-            'mail-agent': {
+            miaomail: {
               command: 'node',
               args: [mcp.bridgeScriptPath],
               env: {
-                MAIL_AGENT_MCP_URL: mcp.endpointUrl,
-                MAIL_AGENT_MCP_TOKEN: mcp.token
+                MIAOMAIL_MCP_URL: mcp.endpointUrl,
+                MIAOMAIL_MCP_TOKEN: mcp.token
               }
             }
           }
@@ -258,7 +258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => setTab(t.id as 'ai' | 'rules' | 'mcp' | 'report')}
                   className={`inline-flex items-center gap-1.5 pb-2.5 text-[13px] font-medium border-b-2 transition-colors ${
                     active
-                      ? 'border-[#0088FF] text-[#0088FF]'
+                      ? 'border-[var(--tint)] text-[var(--tint-text)]'
                       : 'border-transparent text-[var(--label-secondary)] hover:text-[var(--label)]'
                   }`}
                 >
@@ -285,7 +285,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => handleApplyAiPreset(p.id)}
                       className={`px-2.5 py-1.5 rounded-lg text-[12px] border text-left transition-colors ${
                         aiCfg.baseUrl === p.baseUrl && aiCfg.provider === p.provider
-                          ? 'border-[#0088FF] bg-[#0088FF]/10 text-[#0088FF] font-medium'
+                          ? 'border-[var(--tint)] bg-[var(--tint-soft)] text-[var(--tint-text)] font-medium'
                           : 'border-[var(--separator)] hover:bg-[var(--bg-secondary)]'
                       }`}
                     >
@@ -405,7 +405,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveAi}
-                  className="px-4 py-1.5 rounded-lg text-[12px] font-medium bg-[#0088FF] hover:bg-[#0077E6] text-white"
+                  className="px-4 py-1.5 rounded-lg text-[12px] font-medium bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white"
                 >
                   保存配置
                 </button>
@@ -467,7 +467,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0088FF] hover:bg-[#0077E6] text-white text-[12px] font-medium shrink-0"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white text-[12px] font-medium shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     添加规则
@@ -613,11 +613,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <option value="codex">Codex</option><option value="cursor">Cursor</option><option value="claude">Claude Desktop</option>
                   </select>
                   <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('install')}
-                    className="px-3 py-1.5 rounded-lg bg-[#0088FF] text-white disabled:opacity-40">一键配置</button>
+                    className="px-3 py-1.5 rounded-lg bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white disabled:opacity-40">一键配置</button>
                   <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('share')}
-                    className="px-2 py-1.5 text-[#0088FF]">发送给 Agent…</button>
+                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline">发送给 Agent…</button>
                   <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('copy')}
-                    className="px-2 py-1.5 text-[#0088FF]">复制配置指令</button>
+                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline">复制配置指令</button>
                 </div>
                 {setupMessage && <p role="status" className="text-[12px]">{setupMessage}</p>}
               </section>
@@ -631,7 +631,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                     <button
                       onClick={() => copyText('http', httpConfigSnippet)}
-                      className="inline-flex items-center gap-1 text-[11px] text-[#0088FF] hover:underline"
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--tint-text)] hover:underline"
                     >
                       {copiedKey === 'http' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copiedKey === 'http' ? '已复制' : '复制 JSON'}
@@ -649,7 +649,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                     <button
                       onClick={() => copyText('stdio', stdioConfigSnippet)}
-                      className="inline-flex items-center gap-1 text-[11px] text-[#0088FF] hover:underline"
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--tint-text)] hover:underline"
                     >
                       {copiedKey === 'stdio' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copiedKey === 'stdio' ? '已复制' : '复制 JSON'}

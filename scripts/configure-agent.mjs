@@ -1,4 +1,4 @@
-// Install the MailAgent stdio bridge for a local MCP client.
+// Install the 喵邮 (MiaoMail) stdio bridge for a local MCP client.
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -14,8 +14,11 @@ async function install() {
   if (!connection || !path.isAbsolute(connection)) throw new Error('缺少本机连接文件')
   await readFile(connection, 'utf8')
   if (target === 'codex') {
-    execFileSync(process.env.MAIL_AGENT_CODEX_BIN || 'codex', ['mcp', 'add', 'mail-agent', '--', entry.command, ...entry.args],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 })
+    execFileSync(
+      process.env.MIAOMAIL_CODEX_BIN || process.env.MAIL_AGENT_CODEX_BIN || 'codex',
+      ['mcp', 'add', 'miaomail', '--', entry.command, ...entry.args],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 }
+    )
     return
   }
   const configs = {
@@ -34,7 +37,7 @@ async function install() {
   if (!isObject(config) || (config.mcpServers !== undefined && !isObject(config.mcpServers))) {
     throw new Error('现有 MCP 配置格式无效')
   }
-  config.mcpServers = { ...config.mcpServers, 'mail-agent': entry }
+  config.mcpServers = { ...config.mcpServers, miaomail: entry }
   await mkdir(path.dirname(file), { recursive: true })
   const tmp = file + '.' + randomUUID()
   try {
@@ -47,7 +50,7 @@ async function install() {
 
 try {
   await install()
-  console.log('MailAgent MCP 配置完成。请重新加载目标客户端。')
+  console.log('喵邮 MCP 配置完成。请重新加载目标客户端。')
 } catch (err) {
   console.error(err.code === 'ENOENT' && target === 'codex' ? '未找到 Codex CLI' : err.message)
   process.exitCode = 1

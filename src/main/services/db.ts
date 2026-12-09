@@ -34,7 +34,20 @@ export class DatabaseService {
   async init(): Promise<void> {
     const userDataDir = app.getPath('userData')
     fs.mkdirSync(userDataDir, { recursive: true })
-    this.dbPath = path.join(userDataDir, 'mail-agent.db')
+    this.dbPath = path.join(userDataDir, 'miaomail.db')
+
+    if (!fs.existsSync(this.dbPath)) {
+      const legacyCandidates = [
+        path.join(userDataDir, 'mail-agent.db'),
+        path.join(app.getPath('appData'), 'MailAgent', 'mail-agent.db')
+      ]
+      for (const legacyPath of legacyCandidates) {
+        if (fs.existsSync(legacyPath)) {
+          fs.copyFileSync(legacyPath, this.dbPath)
+          break
+        }
+      }
+    }
 
     const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm')
     const SQL = await initSqlJs({
@@ -930,12 +943,14 @@ export class DatabaseService {
   // ---------- Demo Data ----------
 
   seedDemoData(): { account: Account; count: number } {
-    const existingDemo = this.listAccounts().find((a) => a.email === 'demo@mailagent.local')
+    const existingDemo = this.listAccounts().find(
+      (a) => a.email === 'demo@miaomail.local' || a.email === 'demo@mailagent.local'
+    )
     const account =
       existingDemo ||
       this.saveAccount({
-        name: '演示邮箱 (Demo)',
-        email: 'demo@mailagent.local',
+        name: '喵邮演示账号 (Demo)',
+        email: 'demo@miaomail.local',
         provider: 'custom',
         imapHost: 'imap.demo.local',
         imapPort: 993,
@@ -943,7 +958,7 @@ export class DatabaseService {
         smtpHost: 'smtp.demo.local',
         smtpPort: 465,
         smtpSecure: true,
-        username: 'demo@mailagent.local',
+        username: 'demo@miaomail.local',
         password: ''
       })
 
@@ -953,7 +968,7 @@ export class DatabaseService {
         accountId: account.id,
         folder: 'INBOX',
         uid: 1001,
-        messageId: '<demo-1001@mailagent.local>',
+        messageId: '<demo-1001@miaomail.local>',
         inReplyTo: null,
         fromName: '林致远 · 产品总监',
         fromAddress: 'lin@acme-studio.cn',
@@ -983,7 +998,7 @@ export class DatabaseService {
         accountId: account.id,
         folder: 'INBOX',
         uid: 1002,
-        messageId: '<demo-1002@mailagent.local>',
+        messageId: '<demo-1002@miaomail.local>',
         inReplyTo: null,
         fromName: '阿里云账单中心',
         fromAddress: 'billing@notice.aliyun.com',
@@ -1013,13 +1028,13 @@ export class DatabaseService {
         accountId: account.id,
         folder: 'INBOX',
         uid: 1003,
-        messageId: '<demo-1003@mailagent.local>',
+        messageId: '<demo-1003@miaomail.local>',
         inReplyTo: null,
         fromName: 'GitHub',
         fromAddress: 'noreply@github.com',
         toAddresses: account.email,
         ccAddresses: '',
-        subject: '[mail-agent] Pull Request #12: Add Streamable HTTP MCP transport',
+        subject: '[miaomail] Pull Request #12: Add Streamable HTTP MCP transport',
         snippet: '@alex-dev requested your review on #12: Adds local bearer-token auth for MCP…',
         textBody:
           '@alex-dev requested your review on Pull Request #12.\n\nChanges:\n- Implement Streamable HTTP MCP endpoint on 127.0.0.1\n- Add stdio bridge script for Claude Desktop and Cursor\n- Add unit tests for search_emails tool',
@@ -1041,7 +1056,7 @@ export class DatabaseService {
         accountId: account.id,
         folder: 'INBOX',
         uid: 1004,
-        messageId: '<demo-1004@mailagent.local>',
+        messageId: '<demo-1004@miaomail.local>',
         inReplyTo: null,
         fromName: 'Hacker Newsletter',
         fromAddress: 'digest@hackernewsletter.com',

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import type { Account, AiCategory, FolderCounts, McpStatus } from '@shared/types'
 import { AI_CATEGORY_META } from '@shared/presets'
+import appIcon from '../assets/icon.png'
 
 export type NavView =
   | { type: 'folder'; folder: 'inbox' | 'starred' | 'archive' | 'sent' | 'drafts' | 'spam' }
@@ -32,7 +33,7 @@ interface SidebarProps {
   mcpStatus: McpStatus | null
   onCompose: () => void
   onAddAccount: () => void
-  onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp') => void
+  onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp' | 'report') => void
   onOpenChat: () => void
 }
 
@@ -58,7 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const itemBase =
     'w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors app-no-drag'
-  const itemActive = 'bg-[#0088FF]/12 text-[#0088FF] dark:bg-[#0A84FF]/20 dark:text-[#4DA6FF] font-medium'
+  const itemActive = 'bg-[var(--tint-soft)] text-[var(--tint-text)] font-medium'
   const itemInactive = 'text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
 
   const categories: AiCategory[] = ['important', 'work', 'finance', 'personal', 'notification', 'newsletter', 'other']
@@ -66,11 +67,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="w-[228px] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg-sidebar)] backdrop-blur-xl">
       {/* macOS traffic light drag area */}
-      <div className="h-[46px] app-drag flex items-center justify-end px-3 shrink-0">
+      <div className="h-[46px] app-drag flex items-center justify-between pl-[76px] pr-3 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <img
+            src={appIcon}
+            alt="喵邮"
+            className="w-5 h-5 shrink-0 rounded-[5px]"
+            draggable={false}
+          />
+          <span className="text-[13px] font-semibold tracking-tight truncate">喵邮</span>
+        </div>
         <button
           onClick={onCompose}
           title="写新邮件 (⌘N)"
-          className="app-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0088FF] hover:bg-[#0077E6] text-white text-[12px] font-medium shadow-sm transition-colors"
+          className="app-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white text-[12px] font-medium shadow-sm transition-colors shrink-0"
         >
           <FileEdit className="w-3.5 h-3.5" />
           写邮件
@@ -90,7 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               收件箱
             </span>
             {counts.unread > 0 && (
-              <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-[#0088FF] text-white">
+              <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--tint)] text-white">
                 {counts.unread}
               </span>
             )}
@@ -159,13 +169,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="text-[11px] text-[var(--label-secondary)]">{counts.archive}</span>
             )}
           </button>
-        </div>
 
-        <button onClick={() => onSelectNav({ type: 'folder', folder: 'spam' })}
-          className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'spam' }) ? itemActive : itemInactive}`}>
-          <span className="flex items-center gap-2"><ShieldAlert className="w-4 h-4 opacity-80" />垃圾邮件</span>
-          {counts.spam > 0 && <span>{counts.spam}</span>}
-        </button>
+          <button
+            onClick={() => onSelectNav({ type: 'folder', folder: 'spam' })}
+            className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'spam' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 opacity-80" />
+              垃圾邮件
+            </span>
+            {counts.spam > 0 && (
+              <span className="text-[11px] text-[var(--label-secondary)]">{counts.spam}</span>
+            )}
+          </button>
+        </div>
 
         {/* AI Smart Categories */}
         <div>
@@ -253,7 +270,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-2.5 border-t border-[var(--separator)] space-y-1 shrink-0">
         <button
           onClick={onOpenChat}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/15 transition-colors"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium bg-[var(--ai-soft)] text-[var(--ai-accent)] hover:bg-[var(--ai-soft-hover)] transition-colors"
         >
           <MessageSquareText className="w-4 h-4" />
           问收件箱 AI

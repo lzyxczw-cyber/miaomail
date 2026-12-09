@@ -51,7 +51,7 @@ export async function configureAgent(status: McpStatus, target: AgentTarget, act
   }
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
   const command = [node, ...args].map(quote).join(' ')
-  const prompt = `请在这台 Mac 上为 ${names[target]} 配置 MailAgent MCP。执行以下安装命令，然后告诉我结果。\n\n${command}`
+  const prompt = `请在这台 Mac 上为 ${names[target]} 配置 喵邮 MCP。执行以下安装命令，然后告诉我结果。\n\n${command}`
   if (action === 'copy') clipboard.writeText(prompt)
   else new ShareMenu({ texts: [prompt] }).popup({ window: window ?? undefined })
 }

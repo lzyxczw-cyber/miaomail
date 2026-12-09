@@ -1,5 +1,6 @@
+import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, Menu, Notification, powerMonitor, shell } from 'electron'
+import { app, BrowserWindow, Menu, nativeImage, Notification, powerMonitor, shell } from 'electron'
 import { DatabaseService } from './services/db'
 import { MailService } from './services/mail'
 import { AiService } from './services/ai'
@@ -64,15 +65,25 @@ function createMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(app.getAppPath(), 'build', 'icon.png'),
+    path.join(process.resourcesPath, 'build', 'icon.png')
+  ]
+  return candidates.find((p) => fs.existsSync(p))
+}
+
 function createWindow(): BrowserWindow {
   const isMac = process.platform === 'darwin'
+  const iconPath = resolveAppIconPath()
   const win = new BrowserWindow({
     width: 1320,
     height: 840,
     minWidth: 980,
     minHeight: 640,
     show: false,
-    title: 'MailAgent',
+    title: '喵邮',
+    ...(iconPath ? { icon: iconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset',
@@ -110,7 +121,23 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(async () => {
-  app.setName('MailAgent')
+  app.setName('喵邮')
+  const iconPath = resolveAppIconPath()
+  if (process.platform === 'darwin') {
+    if (iconPath) {
+      const dockIcon = nativeImage.createFromPath(iconPath)
+      if (!dockIcon.isEmpty()) {
+        app.dock?.setIcon(dockIcon)
+      }
+    }
+    app.setAboutPanelOptions({
+      applicationName: '喵邮',
+      applicationVersion: app.getVersion(),
+      version: '',
+      credits: '本地优先的 macOS AI 邮箱客户端',
+      ...(iconPath ? { iconPath } : {})
+    })
+  }
   createMenu()
 
   dbService = new DatabaseService()
@@ -137,7 +164,7 @@ app.whenReady().then(async () => {
     const report = dbService?.takeDueReport()
     if (report && Notification.isSupported()) {
       new Notification({
-        title: 'MailAgent 每日简报',
+        title: '喵邮每日简报',
         body: `近 24 小时收到 ${report.received} 封，重要 ${report.important} 封，当前待回复 ${report.pending} 封。`
       }).show()
     }

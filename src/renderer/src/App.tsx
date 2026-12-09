@@ -46,7 +46,7 @@ export default function App() {
   }>({ open: false })
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean
-    tab: 'ai' | 'rules' | 'mcp'
+    tab: 'ai' | 'rules' | 'mcp' | 'report'
   }>({ open: false, tab: 'ai' })
   const [showChat, setShowChat] = useState(false)
 

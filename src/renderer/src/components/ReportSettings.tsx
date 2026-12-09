@@ -31,8 +31,8 @@ export function ReportSettings() {
       <input type="time" value={time} onChange={e => setTime(e.target.value)} />
     </label>
     <div className="flex items-center gap-4">
-      <button className="text-blue-600" disabled={!state || !time} onClick={save}>保存设置</button>
-      <button className="text-blue-600" onClick={async () => {
+      <button className="px-3 py-1.5 rounded-lg bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white text-[12px] font-medium disabled:opacity-40" disabled={!state || !time} onClick={save}>保存设置</button>
+      <button className="text-[var(--tint-text)] hover:underline text-[12px] font-medium" onClick={async () => {
         try { setPreview(await window.mailAgent.report.preview()) } catch (err) { setMessage(String(err)) }
       }}>预览当前简报</button>
       <span role="status">{message}</span>

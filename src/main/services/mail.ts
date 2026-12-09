@@ -208,7 +208,7 @@ export class MailService {
     }
 
     if (account.smtpHost === 'smtp.demo.local') {
-      const fakeId = `<demo-sent-${randomUUID()}@mailagent.local>`
+      const fakeId = `<demo-sent-${randomUUID()}@miaomail.local>`
       this.saveSentCopy(account.id, account.name, account.email, input, fakeId)
       if (input.draftId) this.db.deleteDraft(input.draftId)
       this.db.logAction(actor, 'send_email', fakeId, `Demo send to ${input.to}`)

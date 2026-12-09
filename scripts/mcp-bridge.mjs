@@ -1,19 +1,27 @@
 #!/usr/bin/env node
 /**
- * Stdio-to-StreamableHTTP MCP Bridge for MailAgent.
- * Allows stdio-only MCP clients (e.g. Claude Desktop) to talk to the running MailAgent desktop app.
+ * Stdio-to-StreamableHTTP MCP Bridge for 喵邮 (MiaoMail).
+ * Allows stdio-only MCP clients (e.g. Claude Desktop) to talk to the running 喵邮 desktop app.
  *
  * Environment variables:
- *   MAIL_AGENT_MCP_URL   (default: http://127.0.0.1:3847/mcp)
- *   MAIL_AGENT_MCP_TOKEN (required: Bearer token copied from MailAgent Settings -> MCP)
+ *   MIAOMAIL_MCP_URL   (default: http://127.0.0.1:3847/mcp; also supports legacy MAIL_AGENT_MCP_URL)
+ *   MIAOMAIL_MCP_TOKEN (required: Bearer token copied from 喵邮 Settings -> MCP; also supports legacy MAIL_AGENT_MCP_TOKEN)
  */
 import readline from 'readline'
 import { readFileSync } from 'node:fs'
 
 const connection = process.argv[2] === '--connection'
   ? JSON.parse(readFileSync(process.argv[3], 'utf8')) : null
-const endpoint = connection?.endpoint || process.env.MAIL_AGENT_MCP_URL || 'http://127.0.0.1:3847/mcp'
-const token = connection?.token || process.env.MAIL_AGENT_MCP_TOKEN || ''
+const endpoint =
+  connection?.endpoint ||
+  process.env.MIAOMAIL_MCP_URL ||
+  process.env.MAIL_AGENT_MCP_URL ||
+  'http://127.0.0.1:3847/mcp'
+const token =
+  connection?.token ||
+  process.env.MIAOMAIL_MCP_TOKEN ||
+  process.env.MAIL_AGENT_MCP_TOKEN ||
+  ''
 
 const rl = readline.createInterface({
   input: process.stdin,
@@ -54,7 +62,7 @@ rl.on('line', async (line) => {
             id: reqObj.id,
             error: {
               code: -32001,
-              message: `MailAgent MCP HTTP ${res.status}: ${bodyText.slice(0, 200)}`
+              message: `喵邮 MCP HTTP ${res.status}: ${bodyText.slice(0, 200)}`
             }
           }) + '\n'
         )
@@ -80,7 +88,7 @@ rl.on('line', async (line) => {
           id: reqObj.id,
           error: {
             code: -32002,
-            message: `Cannot reach MailAgent at ${endpoint}. Is the MailAgent app running? (${err.message})`
+            message: `Cannot reach 喵邮 at ${endpoint}. Is the 喵邮 app running? (${err.message})`
           }
         }) + '\n'
       )

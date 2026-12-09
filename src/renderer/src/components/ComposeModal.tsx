@@ -144,7 +144,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 value={to}
                 onChange={(e) => setTo(e.target.value)}
                 placeholder="recipient@example.com"
-                className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[#0088FF] focus:outline-none"
+                className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
               />
             </div>
             <div className="flex items-center gap-2">
@@ -154,7 +154,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder="邮件主题"
-                className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[#0088FF] focus:outline-none"
+                className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
               />
             </div>
 
@@ -165,7 +165,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                   onChange={(e) =>
                     setTone(e.target.value as 'professional' | 'concise' | 'friendly')
                   }
-                  className="px-2 py-1 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[12px] font-medium"
+                  className="px-2 py-1 rounded-lg bg-[var(--ai-soft)] text-[var(--ai-accent)] text-[12px] font-medium"
                 >
                   <option value="professional">专业礼貌</option>
                   <option value="concise">简短直接</option>
@@ -182,7 +182,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                   type="button"
                   onClick={handleAiDraft}
                   disabled={generating}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[12px] font-medium disabled:opacity-50 shrink-0"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[var(--ai-accent)] hover:bg-[var(--ai-accent-hover)] text-white text-[12px] font-medium disabled:opacity-50 shrink-0"
                 >
                   {generating ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -229,7 +229,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               <button
                 type="submit"
                 disabled={sending}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-medium bg-[#0088FF] hover:bg-[#0077E6] text-white disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-medium bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white disabled:opacity-50"
               >
                 {sending ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import type { EmailMessage } from '@shared/types'
 import { AI_CATEGORY_META } from '@shared/presets'
+import appIcon from '../assets/icon.png'
 
 interface EmailDetailProps {
   email: EmailMessage | null
@@ -56,7 +57,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
     word-break: break-word;
   }
   img { max-width: 100%; height: auto; }
-  a { color: #0088ff; }
+  a { color: #df6e1b; }
   pre, code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 </style>
 </head>
@@ -68,7 +69,12 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
     return (
       <main className="flex-1 h-full flex flex-col items-center justify-center bg-[var(--bg)] text-[var(--label-secondary)]">
         <div className="h-[46px] w-full app-drag absolute top-0 left-0 pointer-events-none" />
-        <Mail className="w-10 h-10 opacity-20 mb-3" />
+        <img
+          src={appIcon}
+          alt="喵邮"
+          className="w-14 h-14 opacity-85 mb-3 drop-shadow-sm"
+          draggable={false}
+        />
         <p className="text-[13px]">选择一封邮件开始阅读</p>
       </main>
     )
@@ -95,7 +101,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
           </button>
           <button
             onClick={() => onReply(email, true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/15 transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-[var(--ai-soft)] text-[var(--ai-accent)] hover:bg-[var(--ai-soft-hover)] transition-colors"
           >
             <Wand2 className="w-3.5 h-3.5" />
             AI 帮写回复
@@ -182,7 +188,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
           {email.aiSummary && (
             <div className="rounded-xl p-4 bg-[var(--bg-secondary)] border border-[var(--separator)] space-y-2.5 select-text">
               <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-indigo-600 dark:text-indigo-300">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ai-accent)]">
                   <Sparkles className="w-3.5 h-3.5" />
                   AI 智能摘要
                 </span>

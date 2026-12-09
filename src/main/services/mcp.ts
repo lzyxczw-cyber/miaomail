@@ -59,13 +59,13 @@ export class LocalMcpService {
 
   private createMcpServer(): McpServer {
     const mcp = new McpServer({
-      name: 'mail-agent-local',
+      name: 'miaomail-local',
       version: '0.1.0'
     })
 
     mcp.tool(
       'list_accounts',
-      'List all email accounts configured in MailAgent along with folder counts.',
+      'List all email accounts configured in 喵邮 (MiaoMail) along with folder counts.',
       {},
       async () => {
         const accounts = this.db.listAccounts()
@@ -222,7 +222,7 @@ export class LocalMcpService {
 
     mcp.tool(
       'create_draft',
-      'Create a safe email draft stored locally in MailAgent for the user to review before sending.',
+      'Create a safe email draft stored locally in 喵邮 (MiaoMail) for the user to review before sending.',
       {
         accountId: z.string().optional().describe('Target account ID; defaults to the first configured account'),
         to: z.string().describe('Recipient email address(es)'),
@@ -236,7 +236,7 @@ export class LocalMcpService {
         if (!accountId) {
           return {
             isError: true,
-            content: [{ type: 'text', text: 'No email account configured in MailAgent.' }]
+            content: [{ type: 'text', text: 'No email account configured in 喵邮 (MiaoMail).' }]
           }
         }
         const draft = this.db.saveDraft({
@@ -302,7 +302,7 @@ export class LocalMcpService {
 
     mcp.tool(
       'send_email',
-      'Send an email directly via SMTP. Requires allowSendEmail to be explicitly enabled in MailAgent MCP settings.',
+      'Send an email directly via SMTP. Requires allowSendEmail to be explicitly enabled in 喵邮 (MiaoMail) MCP settings.',
       {
         accountId: z.string().optional(),
         to: z.string(),
@@ -319,7 +319,7 @@ export class LocalMcpService {
             content: [
               {
                 type: 'text',
-                text: 'Direct email sending via MCP is disabled for safety. Use create_draft instead, or enable "Allow MCP Send Email" in MailAgent settings.'
+                text: 'Direct email sending via MCP is disabled for safety. Use create_draft instead, or enable "Allow MCP Send Email" in 喵邮 (MiaoMail) settings.'
               }
             ]
           }
@@ -375,7 +375,7 @@ export class LocalMcpService {
 
       if (urlObj.pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, service: 'mail-agent-mcp' }))
+        res.end(JSON.stringify({ ok: true, service: 'miaomail-mcp' }))
         return
       }
 

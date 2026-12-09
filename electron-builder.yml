@@ -1,10 +1,11 @@
-appId: com.mailagent.app
-productName: MailAgent
+appId: com.miaomail.app
+productName: 喵邮
 directories:
   buildResources: build
   output: dist
 files:
   - out/**/*
+  - build/icon.png
   - scripts/mcp-bridge.mjs
   - scripts/configure-agent.mjs
   - package.json
@@ -12,6 +13,7 @@ asarUnpack:
   - scripts/mcp-bridge.mjs
   - scripts/configure-agent.mjs
 mac:
+  icon: build/icon.icns
   category: public.app-category.productivity
   target:
     - dmg

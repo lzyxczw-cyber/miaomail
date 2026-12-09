@@ -2,6 +2,7 @@ import React from 'react'
 import { Search, RefreshCw, Sparkles, Star, Paperclip, Reply } from 'lucide-react'
 import type { Draft, EmailMessage } from '@shared/types'
 import { AI_CATEGORY_META } from '@shared/presets'
+import appIcon from '../assets/icon.png'
 
 interface EmailListProps {
   title: string
@@ -68,7 +69,7 @@ export const EmailList: React.FC<EmailListProps> = ({
             onClick={onBatchTriage}
             disabled={triaging || !hasAccounts}
             title="使用 AI 批量分拣未处理邮件"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] font-medium text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/10 disabled:opacity-40 transition-colors"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] font-medium text-[var(--ai-accent)] hover:bg-[var(--ai-soft)] disabled:opacity-40 transition-colors"
           >
             <Sparkles className={`w-3.5 h-3.5 ${triaging ? 'animate-spin' : ''}`} />
             {triaging ? '分拣中' : 'AI 整理'}
@@ -94,14 +95,14 @@ export const EmailList: React.FC<EmailListProps> = ({
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="搜索主题、发件人或 AI 摘要…"
-              className="w-full pl-8 pr-2.5 py-1.5 rounded-lg text-[12px] bg-[var(--bg-secondary)] border border-transparent focus:border-[#0088FF] focus:outline-none placeholder:text-[var(--label-secondary)]"
+              className="w-full pl-8 pr-2.5 py-1.5 rounded-lg text-[12px] bg-[var(--bg-secondary)] border border-transparent focus:border-[var(--tint)] focus:outline-none placeholder:text-[var(--label-secondary)]"
             />
           </div>
           <button
             onClick={onToggleUnreadOnly}
             className={`px-2 py-1.5 rounded-lg text-[12px] font-medium shrink-0 transition-colors ${
               unreadOnly
-                ? 'bg-[#0088FF] text-white'
+                ? 'bg-[var(--tint)] text-white'
                 : 'bg-[var(--bg-secondary)] text-[var(--label-secondary)] hover:text-[var(--label)]'
             }`}
           >
@@ -113,15 +114,21 @@ export const EmailList: React.FC<EmailListProps> = ({
       {/* List content */}
       <div className="flex-1 overflow-y-auto">
         {!hasAccounts ? (
-          <div className="p-6 text-center space-y-3 mt-10">
-            <p className="text-[14px] font-medium">还没有接入邮箱</p>
+          <div className="p-6 text-center space-y-3 mt-8">
+            <img
+              src={appIcon}
+              alt="喵邮"
+              className="w-16 h-16 mx-auto drop-shadow-sm"
+              draggable={false}
+            />
+            <p className="text-[15px] font-semibold">欢迎使用喵邮</p>
             <p className="text-[12px] text-[var(--label-secondary)] leading-relaxed">
               支持 QQ、163、Gmail、Outlook、企业邮或任意 IMAP/SMTP，密码加密存于本机钥匙串。
             </p>
             <div className="flex flex-col gap-2 pt-2">
               <button
                 onClick={onAddAccount}
-                className="w-full py-2 rounded-lg bg-[#0088FF] hover:bg-[#0077E6] text-white text-[13px] font-medium transition-colors"
+                className="w-full py-2 rounded-lg bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white text-[13px] font-medium transition-colors"
               >
                 添加我的邮箱
               </button>
@@ -150,7 +157,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                     <span className="text-[13px] font-semibold truncate">
                       {d.toAddresses || '(未填收件人)'}
                     </span>
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 shrink-0">
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--ai-soft)] text-[var(--ai-accent)] shrink-0">
                       {d.createdBy === 'mcp' ? 'MCP 创建' : d.createdBy === 'ai' ? 'AI 草稿' : '草稿'}
                     </span>
                   </div>
@@ -177,14 +184,14 @@ export const EmailList: React.FC<EmailListProps> = ({
                   onClick={() => onSelectEmail(email)}
                   className={`w-full text-left px-3.5 py-2.5 transition-colors relative ${
                     selected
-                      ? 'bg-[#0088FF]/12 dark:bg-[#0A84FF]/20'
+                      ? 'bg-[var(--tint-soft)]'
                       : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-0.5">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {!email.isRead && (
-                        <span className="w-2 h-2 rounded-full bg-[#0088FF] shrink-0" />
+                        <span className="w-2 h-2 rounded-full bg-[var(--tint)] shrink-0" />
                       )}
                       <span
                         className={`text-[13px] truncate ${
