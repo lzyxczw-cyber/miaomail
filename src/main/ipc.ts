@@ -271,6 +271,7 @@ export function registerIpcHandlers(
         bccAddresses?: string
         subject: string
         body: string
+        bodyHtml?: string
         inReplyToEmailId?: string | null
         createdBy?: 'user' | 'ai' | 'mcp'
         attachments?: Array<{ id: string; filename: string; contentType: string; size: number; path?: string }>

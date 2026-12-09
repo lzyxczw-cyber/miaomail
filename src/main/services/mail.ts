@@ -663,6 +663,7 @@ export class MailService {
           bcc: draft.bccAddresses || undefined,
           subject: draft.subject || '(无主题)',
           text: draft.body,
+          html: draft.bodyHtml || undefined,
           attachments: (draft.attachments || []).map((item) => {
             const staged = item as EmailAttachment & { path?: string }
             return staged.path

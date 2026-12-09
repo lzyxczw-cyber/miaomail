@@ -122,7 +122,10 @@ export interface Draft {
   ccAddresses: string
   bccAddresses: string
   subject: string
+  /** 纯文本正文（用于搜索/摘要与纯文本客户端） */
   body: string
+  /** 富文本正文（HTML），为空时回退到 body */
+  bodyHtml: string
   inReplyToEmailId: string | null
   createdBy: 'user' | 'ai' | 'mcp'
   attachments: EmailAttachment[]
