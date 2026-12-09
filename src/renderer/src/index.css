@@ -1,0 +1,74 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --tint: #0088ff;
+  --bg: #ffffff;
+  --bg-sidebar: rgba(242, 242, 247, 0.85);
+  --bg-secondary: #f5f5f7;
+  --label: #1d1d1f;
+  --label-secondary: rgba(60, 60, 67, 0.68);
+  --separator: rgba(60, 60, 67, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tint: #0a84ff;
+    --bg: #1c1c1e;
+    --bg-sidebar: rgba(36, 36, 38, 0.85);
+    --bg-secondary: #2c2c2e;
+    --label: #f5f5f7;
+    --label-secondary: rgba(235, 235, 245, 0.65);
+    --separator: rgba(255, 255, 255, 0.12);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC',
+    'Helvetica Neue', sans-serif;
+  font-size: 13px;
+  color: var(--label);
+  background-color: var(--bg);
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle macOS-style scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

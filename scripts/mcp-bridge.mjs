@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+/**
+ * Stdio-to-StreamableHTTP MCP Bridge for MailAgent.
+ * Allows stdio-only MCP clients (e.g. Claude Desktop) to talk to the running MailAgent desktop app.
+ *
+ * Environment variables:
+ *   MAIL_AGENT_MCP_URL   (default: http://127.0.0.1:3847/mcp)
+ *   MAIL_AGENT_MCP_TOKEN (required: Bearer token copied from MailAgent Settings -> MCP)
+ */
+import readline from 'readline'
+
+const endpoint = process.env.MAIL_AGENT_MCP_URL || 'http://127.0.0.1:3847/mcp'
+const token = process.env.MAIL_AGENT_MCP_TOKEN || ''
+
+const rl = readline.createInterface({
+  input: process.stdin,
+  terminal: false
+})
+
+rl.on('line', async (line) => {
+  const trimmed = line.trim()
+  if (!trimmed) return
+
+  let reqObj
+  try {
+    reqObj = JSON.parse(trimmed)
+  } catch {
+    return
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: trimmed
+    })
+
+    const contentType = res.headers.get('content-type') || ''
+    const bodyText = await res.text()
+
+    if (!res.ok) {
+      if (reqObj.id !== undefined) {
+        process.stdout.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: reqObj.id,
+            error: {
+              code: -32001,
+              message: `MailAgent MCP HTTP ${res.status}: ${bodyText.slice(0, 200)}`
+            }
+          }) + '\n'
+        )
+      }
+      return
+    }
+
+    if (contentType.includes('text/event-stream')) {
+      for (const evtLine of bodyText.split('\n')) {
+        if (evtLine.startsWith('data:')) {
+          const payload = evtLine.slice(5).trim()
+          if (payload) process.stdout.write(payload + '\n')
+        }
+      }
+    } else if (bodyText.trim()) {
+      process.stdout.write(bodyText.trim() + '\n')
+    }
+  } catch (err) {
+    if (reqObj.id !== undefined) {
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: reqObj.id,
+          error: {
+            code: -32002,
+            message: `Cannot reach MailAgent at ${endpoint}. Is the MailAgent app running? (${err.message})`
+          }
+        }) + '\n'
+      )
+    }
+  }
+})

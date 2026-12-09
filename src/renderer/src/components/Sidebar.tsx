@@ -1,0 +1,283 @@
+import React from 'react'
+import {
+  Inbox,
+  Star,
+  Archive,
+  Send,
+  FileEdit,
+  Sparkles,
+  Plus,
+  Settings,
+  Cpu,
+  MessageSquareText,
+  Reply,
+  Mail
+} from 'lucide-react'
+import type { Account, AiCategory, FolderCounts, McpStatus } from '@shared/types'
+import { AI_CATEGORY_META } from '@shared/presets'
+
+export type NavView =
+  | { type: 'folder'; folder: 'inbox' | 'starred' | 'archive' | 'sent' | 'drafts' }
+  | { type: 'needsReply' }
+  | { type: 'category'; category: AiCategory }
+
+interface SidebarProps {
+  accounts: Account[]
+  selectedAccountId: string | undefined
+  onSelectAccount: (accountId: string | undefined) => void
+  nav: NavView
+  onSelectNav: (nav: NavView) => void
+  counts: FolderCounts
+  mcpStatus: McpStatus | null
+  onCompose: () => void
+  onAddAccount: () => void
+  onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp') => void
+  onOpenChat: () => void
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  accounts,
+  selectedAccountId,
+  onSelectAccount,
+  nav,
+  onSelectNav,
+  counts,
+  mcpStatus,
+  onCompose,
+  onAddAccount,
+  onOpenSettings,
+  onOpenChat
+}) => {
+  const isNavActive = (target: NavView): boolean => {
+    if (nav.type !== target.type) return false
+    if (nav.type === 'folder' && target.type === 'folder') return nav.folder === target.folder
+    if (nav.type === 'category' && target.type === 'category') return nav.category === target.category
+    return true
+  }
+
+  const itemBase =
+    'w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors app-no-drag'
+  const itemActive = 'bg-[#0088FF]/12 text-[#0088FF] dark:bg-[#0A84FF]/20 dark:text-[#4DA6FF] font-medium'
+  const itemInactive = 'text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+
+  const categories: AiCategory[] = ['important', 'work', 'finance', 'personal', 'notification', 'newsletter']
+
+  return (
+    <aside className="w-[228px] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg-sidebar)] backdrop-blur-xl">
+      {/* macOS traffic light drag area */}
+      <div className="h-[46px] app-drag flex items-center justify-end px-3 shrink-0">
+        <button
+          onClick={onCompose}
+          title="写新邮件 (⌘N)"
+          className="app-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0088FF] hover:bg-[#0077E6] text-white text-[12px] font-medium shadow-sm transition-colors"
+        >
+          <FileEdit className="w-3.5 h-3.5" />
+          写邮件
+        </button>
+      </div>
+
+      {/* Scrollable navigation */}
+      <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-5">
+        {/* Core Mailboxes */}
+        <div className="space-y-0.5">
+          <button
+            onClick={() => onSelectNav({ type: 'folder', folder: 'inbox' })}
+            className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'inbox' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <Inbox className="w-4 h-4 opacity-80" />
+              收件箱
+            </span>
+            {counts.unread > 0 && (
+              <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-[#0088FF] text-white">
+                {counts.unread}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => onSelectNav({ type: 'needsReply' })}
+            className={`${itemBase} ${isNavActive({ type: 'needsReply' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <Reply className="w-4 h-4 opacity-80" />
+              待回复
+            </span>
+            {counts.needsReply > 0 && (
+              <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                {counts.needsReply}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => onSelectNav({ type: 'folder', folder: 'starred' })}
+            className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'starred' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <Star className="w-4 h-4 opacity-80" />
+              星标邮件
+            </span>
+            {counts.starred > 0 && (
+              <span className="text-[11px] text-[var(--label-secondary)]">{counts.starred}</span>
+            )}
+          </button>
+
+          <button
+            onClick={() => onSelectNav({ type: 'folder', folder: 'drafts' })}
+            className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'drafts' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <FileEdit className="w-4 h-4 opacity-80" />
+              草稿箱
+            </span>
+            {counts.drafts > 0 && (
+              <span className="text-[11px] text-[var(--label-secondary)]">{counts.drafts}</span>
+            )}
+          </button>
+
+          <button
+            onClick={() => onSelectNav({ type: 'folder', folder: 'sent' })}
+            className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'sent' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <Send className="w-4 h-4 opacity-80" />
+              已发送
+            </span>
+          </button>
+
+          <button
+            onClick={() => onSelectNav({ type: 'folder', folder: 'archive' })}
+            className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'archive' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <Archive className="w-4 h-4 opacity-80" />
+              已归档
+            </span>
+            {counts.archive > 0 && (
+              <span className="text-[11px] text-[var(--label-secondary)]">{counts.archive}</span>
+            )}
+          </button>
+        </div>
+
+        {/* AI Smart Categories */}
+        <div>
+          <div className="px-2.5 mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--label-secondary)] flex items-center gap-1">
+              <Sparkles className="w-3 h-3" />
+              AI 智能分类
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            {categories.map((cat) => {
+              const meta = AI_CATEGORY_META[cat]
+              const cnt = counts.categories[cat] || 0
+              const active = isNavActive({ type: 'category', category: cat })
+              return (
+                <button
+                  key={cat}
+                  onClick={() => onSelectNav({ type: 'category', category: cat })}
+                  className={`${itemBase} ${active ? itemActive : itemInactive}`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span className={`w-2 h-2 rounded-full ${meta.dotClass}`} />
+                    {meta.label}
+                  </span>
+                  {cnt > 0 && (
+                    <span className="text-[11px] text-[var(--label-secondary)]">{cnt}</span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Accounts */}
+        <div>
+          <div className="px-2.5 mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--label-secondary)]">
+              邮箱账号
+            </span>
+            <button
+              onClick={onAddAccount}
+              title="添加邮箱账号"
+              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 text-[var(--label-secondary)] hover:text-[var(--label)]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-0.5">
+            <button
+              onClick={() => onSelectAccount(undefined)}
+              className={`${itemBase} ${!selectedAccountId ? itemActive : itemInactive}`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Mail className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                <span className="truncate">全部账号</span>
+              </span>
+            </button>
+            {accounts.map((acc) => (
+              <button
+                key={acc.id}
+                onClick={() => onSelectAccount(acc.id)}
+                className={`${itemBase} ${selectedAccountId === acc.id ? itemActive : itemInactive}`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      acc.syncStatus === 'error'
+                        ? 'bg-red-500'
+                        : acc.syncStatus === 'syncing'
+                          ? 'bg-amber-400 animate-pulse'
+                          : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span className="truncate" title={acc.email}>
+                    {acc.name || acc.email}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Actions: Inbox AI Chat, MCP Status, Settings */}
+      <div className="p-2.5 border-t border-[var(--separator)] space-y-1 shrink-0">
+        <button
+          onClick={onOpenChat}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/15 transition-colors"
+        >
+          <MessageSquareText className="w-4 h-4" />
+          问收件箱 AI
+        </button>
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => onOpenSettings('mcp')}
+            className="flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--label-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
+            title="配置本地 MCP 服务供其他 Agent 接入"
+          >
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                mcpStatus?.running ? 'bg-emerald-500' : 'bg-zinc-400'
+              }`}
+            />
+            <Cpu className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              MCP {mcpStatus?.running ? `:${mcpStatus.port}` : '已关闭'}
+            </span>
+          </button>
+
+          <button
+            onClick={() => onOpenSettings('ai')}
+            className="p-1.5 rounded-lg text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
+            title="AI 与系统设置"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </aside>
+  )
+}

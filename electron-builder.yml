@@ -1,0 +1,16 @@
+appId: com.mailagent.app
+productName: MailAgent
+directories:
+  buildResources: build
+  output: dist
+files:
+  - out/**/*
+  - scripts/mcp-bridge.mjs
+  - package.json
+mac:
+  category: public.app-category.productivity
+  target:
+    - dmg
+    - zip
+  hardenedRuntime: false
+  gatekeeperAssess: false
