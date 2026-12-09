@@ -255,9 +255,13 @@ export class DatabaseService {
 
   private encryptLegacySecrets(): void {
     try {
-      if (!safeStorage.isEncryptionAvailable()) return
+      // 只有确实存在明文旧数据时才访问钥匙串：否则首次启动会卡在系统授权弹窗上
+      // （safeStorage 一旦被调用，新签名的应用会弹钥匙串授权，窗口还没出现就像"打不开"）
       const legacyAccounts = this.queryAll("SELECT id, password_enc FROM accounts WHERE password_enc LIKE 'plain:v1:%'")
       const config = this.readSettingJson<AiConfig>('ai_config', null as unknown as AiConfig)
+      const needsMigration = legacyAccounts.length > 0 || Boolean(config?.apiKey?.startsWith('plain:v1:'))
+      if (!needsMigration) return
+      if (!safeStorage.isEncryptionAvailable()) return
       for (const row of legacyAccounts) {
         this.db.run('UPDATE accounts SET password_enc = ? WHERE id = ?', [
           encryptSecret(decryptSecret(String(row.password_enc))),
