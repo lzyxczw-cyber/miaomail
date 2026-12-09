@@ -17,19 +17,41 @@ import type {
   Draft,
   EmailAttachment,
   EmailListFilter,
+  EmailListResult,
   EmailMessage,
+  EmailSummary,
   FolderCounts,
   McpConfig
 } from '@shared/types'
 import { decryptSecret, encryptSecret } from './secret'
+import { htmlToText, makeSnippet, toLikePattern } from './text'
+import { removeEmailAttachments } from './attachments'
 
 type RowObject = Record<string, SqlValue>
+
+const SCHEMA_VERSION = 2
+
+export interface SyncFolderState {
+  uidValidity: string | null
+  highestUid: number
+  /** 历史回填游标：下一次要向前回填的结束 UID（0 表示已回填到底） */
+  backfillTop: number
+  lastSyncAt: string | null
+}
+
+export interface FolderPrepareResult {
+  uidValidityChanged: boolean
+  highestUid: number
+  backfillTop: number
+  hasNegativeUids: boolean
+}
 
 export class DatabaseService {
   private db!: Database
   private dbPath = ''
   private saveTimer: NodeJS.Timeout | null = null
   private dirty = false
+  private lastSaveError: string | null = null
 
   async init(): Promise<void> {
     const userDataDir = app.getPath('userData')
@@ -55,6 +77,7 @@ export class DatabaseService {
     })
 
     if (fs.existsSync(this.dbPath)) {
+      this.backupBeforeMigrate()
       const buffer = fs.readFileSync(this.dbPath)
       this.db = new SQL.Database(buffer)
     } else {
@@ -62,25 +85,27 @@ export class DatabaseService {
     }
 
     this.createSchema()
-    if (!this.queryAll('PRAGMA table_info(emails)').some(column => column.name === 'spam_reason')) {
-      // NULL is unflagged. An empty string records an explicit user restoration.
-      this.db.run('ALTER TABLE emails ADD COLUMN spam_reason TEXT')
-    }
+    this.migrate()
     this.ensureDefaults()
-    const legacyAccounts = this.queryAll("SELECT id, password_enc FROM accounts WHERE password_enc LIKE 'plain:v1:%'")
-    const config = JSON.parse(this.getSettingRaw('ai_config')!)
-    if ((legacyAccounts.length || config.apiKey?.startsWith('plain:v1:')) && safeStorage.isEncryptionAvailable()) {
-      for (const row of legacyAccounts) {
-        this.runSql('UPDATE accounts SET password_enc = ? WHERE id = ?', [
-          encryptSecret(decryptSecret(String(row.password_enc))), row.id
-        ])
-      }
-      if (config.apiKey?.startsWith('plain:v1:')) {
-        config.apiKey = encryptSecret(decryptSecret(config.apiKey))
-        this.setSettingRaw('ai_config', JSON.stringify(config))
-      }
-    }
+    this.encryptLegacySecrets()
+    this.backfillVisibleText()
+    this.normalizeFolderFlags()
+    this.repairStuckSyncState()
     this.flush()
+  }
+
+  /** 迁移前留一份备份，避免 schema 升级失败导致数据不可用 */
+  private backupBeforeMigrate(): void {
+    try {
+      if (!fs.existsSync(this.dbPath)) return
+      const version = this.dbPath + '.bak'
+      const stat = fs.statSync(this.dbPath)
+      if (stat.size < 4096) return
+      if (fs.existsSync(version) && Date.now() - fs.statSync(version).mtimeMs < 86_400_000) return
+      fs.copyFileSync(this.dbPath, version)
+    } catch {
+      // 备份失败不应阻塞启动
+    }
   }
 
   private createSchema(): void {
@@ -131,6 +156,7 @@ export class DatabaseService {
         ai_action_items_json TEXT NOT NULL DEFAULT '[]',
         ai_needs_reply INTEGER NOT NULL DEFAULT 0,
         ai_processed_at TEXT,
+        spam_reason TEXT,
         UNIQUE(account_id, folder, uid)
       );
 
@@ -177,6 +203,29 @@ export class DatabaseService {
     `)
   }
 
+  private columnNames(table: string): string[] {
+    return this.queryAll(`PRAGMA table_info(${table})`).map((row) => String(row.name))
+  }
+
+  private addColumnIfMissing(table: string, column: string, definition: string): void {
+    if (this.columnNames(table).includes(column)) return
+    this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+  }
+
+  private migrate(): void {
+    this.addColumnIfMissing('emails', 'spam_reason', 'TEXT')
+    this.addColumnIfMissing('emails', 'is_deleted', 'INTEGER NOT NULL DEFAULT 0')
+    this.addColumnIfMissing('emails', 'flags_dirty', 'INTEGER NOT NULL DEFAULT 0')
+    this.addColumnIfMissing('emails', 'uid_validity', 'TEXT')
+    this.addColumnIfMissing('drafts', 'bcc_addresses', "TEXT NOT NULL DEFAULT ''")
+    this.addColumnIfMissing('drafts', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'")
+    this.addColumnIfMissing('drafts', 'imap_uid', 'INTEGER')
+    this.addColumnIfMissing('drafts', 'imap_folder', 'TEXT')
+    this.db.run('CREATE INDEX IF NOT EXISTS idx_emails_deleted ON emails(is_deleted, folder)')
+    this.db.run('CREATE INDEX IF NOT EXISTS idx_emails_message_id ON emails(account_id, message_id)')
+    this.setSettingRaw('schema_version', String(SCHEMA_VERSION))
+  }
+
   private ensureDefaults(): void {
     const existingMcp = this.getSettingRaw('mcp_config')
     if (!existingMcp) {
@@ -204,6 +253,78 @@ export class DatabaseService {
     }
   }
 
+  private encryptLegacySecrets(): void {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return
+      const legacyAccounts = this.queryAll("SELECT id, password_enc FROM accounts WHERE password_enc LIKE 'plain:v1:%'")
+      const config = this.readSettingJson<AiConfig>('ai_config', null as unknown as AiConfig)
+      for (const row of legacyAccounts) {
+        this.db.run('UPDATE accounts SET password_enc = ? WHERE id = ?', [
+          encryptSecret(decryptSecret(String(row.password_enc))),
+          String(row.id)
+        ])
+      }
+      if (config?.apiKey?.startsWith('plain:v1:')) {
+        config.apiKey = encryptSecret(decryptSecret(config.apiKey))
+        this.setSettingRaw('ai_config', JSON.stringify(config))
+      }
+    } catch (err) {
+      console.warn('[db] 旧凭据迁移失败', err)
+    }
+  }
+
+  /**
+   * 历史数据里 HTML-only 邮件的 text_body 为空、snippet 是 CSS/JS，
+   * 这里做一次性回填，让 AI 摘要与搜索都能看到可见正文。
+   */
+  private backfillVisibleText(): void {
+    const doneKey = 'backfill_visible_text_v2'
+    if (this.getSettingRaw(doneKey) === '1') return
+    try {
+      const rows = this.queryAll(
+        "SELECT id, html_body, snippet FROM emails WHERE (text_body IS NULL OR text_body = '') AND html_body <> ''"
+      )
+      for (const row of rows) {
+        const visible = htmlToText(String(row.html_body || ''))
+        if (!visible) continue
+        this.db.run('UPDATE emails SET text_body = ?, snippet = ? WHERE id = ?', [
+          visible.slice(0, 200_000),
+          makeSnippet(visible, ''),
+          String(row.id)
+        ])
+      }
+      // 已有 text_body 但 snippet 里混入 CSS/JS 的，也重新生成一次
+      const noisy = this.queryAll(
+        "SELECT id, text_body, snippet FROM emails WHERE snippet LIKE '%{ %' OR snippet LIKE '%function %' OR snippet LIKE '%@media%'"
+      )
+      for (const row of noisy) {
+        const clean = makeSnippet(String(row.text_body || ''), '')
+        if (clean && clean !== row.snippet) {
+          this.db.run('UPDATE emails SET snippet = ? WHERE id = ?', [clean, String(row.id)])
+        }
+      }
+      this.setSettingRaw(doneKey, '1')
+    } catch (err) {
+      console.warn('[db] 正文回填失败', err)
+    }
+  }
+
+  /** 服务器垃圾箱/回收站的邮件要能在对应视图中看到 */
+  private normalizeFolderFlags(): void {
+    try {
+      this.db.run("UPDATE emails SET spam_reason = '服务器垃圾邮件箱' WHERE folder = 'Junk' AND COALESCE(spam_reason, '') = ''")
+      this.db.run("UPDATE emails SET is_deleted = 1 WHERE folder = 'Trash' AND is_deleted = 0")
+      this.db.run("UPDATE emails SET is_deleted = 1 WHERE folder = 'Drafts'")
+    } catch (err) {
+      console.warn('[db] 文件夹状态补正失败', err)
+    }
+  }
+
+  /** 上次异常退出可能把账号留在 syncing，启动时重置 */
+  private repairStuckSyncState(): void {
+    this.db.run("UPDATE accounts SET sync_status = 'idle' WHERE sync_status = 'syncing'")
+  }
+
   private scheduleSave(): void {
     this.dirty = true
     if (this.saveTimer) return
@@ -219,11 +340,31 @@ export class DatabaseService {
       clearTimeout(this.saveTimer)
       this.saveTimer = null
     }
-    const data = this.db.export()
-    const tmpPath = `${this.dbPath}.tmp`
-    fs.writeFileSync(tmpPath, Buffer.from(data))
-    fs.renameSync(tmpPath, this.dbPath)
-    this.dirty = false
+    try {
+      const data = this.db.export()
+      const tmpPath = `${this.dbPath}.tmp`
+      const fd = fs.openSync(tmpPath, 'w')
+      try {
+        fs.writeFileSync(fd, Buffer.from(data))
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+      fs.renameSync(tmpPath, this.dbPath)
+      this.dirty = false
+      this.lastSaveError = null
+    } catch (err) {
+      this.lastSaveError = err instanceof Error ? err.message : String(err)
+      console.error('[db] 写入数据库失败', err)
+    }
+  }
+
+  getLastSaveError(): string | null {
+    return this.lastSaveError
+  }
+
+  hasUnsavedWork(): boolean {
+    return this.dirty || Boolean(this.saveTimer && this.dirty)
   }
 
   private queryAll(sql: string, params: SqlValue[] = []): RowObject[] {
@@ -262,6 +403,20 @@ export class DatabaseService {
     )
   }
 
+  /** 设置项一律容错解析，损坏时回退默认值而不是让应用起不来 */
+  private readSettingJson<T>(key: string, fallback: T): T {
+    const raw = this.getSettingRaw(key)
+    if (!raw) return fallback
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed === null || typeof parsed !== 'object') return fallback
+      return { ...(fallback as object), ...(parsed as object) } as T
+    } catch (err) {
+      console.warn(`[db] 设置 ${key} 解析失败，已回退默认值`, err)
+      return fallback
+    }
+  }
+
   // ---------- Accounts ----------
 
   private mapAccount(row: RowObject): Account {
@@ -285,9 +440,12 @@ export class DatabaseService {
   }
 
   listAccounts(): Account[] {
-    return this.queryAll('SELECT * FROM accounts ORDER BY created_at ASC').map((r) =>
-      this.mapAccount(r)
-    )
+    return this.queryAll('SELECT * FROM accounts ORDER BY created_at ASC').map((r) => this.mapAccount(r))
+  }
+
+  getAccount(id: string): Account | null {
+    const row = this.queryOne('SELECT * FROM accounts WHERE id = ?', [id])
+    return row ? this.mapAccount(row) : null
   }
 
   getAccountWithPassword(id: string): (Account & { password: string }) | null {
@@ -361,9 +519,28 @@ export class DatabaseService {
     return this.mapAccount(this.queryOne('SELECT * FROM accounts WHERE id = ?', [id])!)
   }
 
+  /** 删除账号时清理其邮件正文、附件文件、草稿、同步状态与相关日志 */
   deleteAccount(id: string): void {
+    const rows = this.queryAll('SELECT id FROM emails WHERE account_id = ?', [id])
+    for (const row of rows) {
+      removeEmailAttachments(String(row.id))
+    }
+    const stagedDrafts = this.queryAll('SELECT attachments_json FROM drafts WHERE account_id = ?', [id])
+    for (const row of stagedDrafts) {
+      try {
+        const list = JSON.parse(String(row.attachments_json || '[]')) as Array<{ path?: string }>
+        for (const item of list) {
+          if (item?.path && fs.existsSync(item.path)) fs.rmSync(item.path, { force: true })
+        }
+      } catch {
+        // ignore
+      }
+    }
     this.runSql('DELETE FROM emails WHERE account_id = ?', [id])
     this.runSql('DELETE FROM drafts WHERE account_id = ?', [id])
+    this.runSql("DELETE FROM settings WHERE key LIKE 'syncstate:%' AND key LIKE ?", ['%' + id])
+    this.runSql("DELETE FROM settings WHERE key LIKE 'uidvalidity:%' AND key LIKE ?", ['%' + id])
+    this.runSql('DELETE FROM action_logs WHERE target_id = ?', [id])
     this.runSql('DELETE FROM accounts WHERE id = ?', [id])
   }
 
@@ -379,12 +556,153 @@ export class DatabaseService {
         [status, lastError, new Date().toISOString(), id]
       )
     } else {
-      this.runSql('UPDATE accounts SET sync_status = ?, last_error = ? WHERE id = ?', [
-        status,
-        lastError,
-        id
-      ])
+      this.runSql('UPDATE accounts SET sync_status = ?, last_error = ? WHERE id = ?', [status, lastError, id])
     }
+  }
+
+  // ---------- Sync state ----------
+
+  private syncStateKey(accountId: string, folder: string): string {
+    return 'syncstate:' + accountId + ':' + folder
+  }
+
+  getSyncState(accountId: string, folder: string): SyncFolderState {
+    const fallback: SyncFolderState = { uidValidity: null, highestUid: 0, backfillTop: 0, lastSyncAt: null }
+    return this.readSettingJson<SyncFolderState>(this.syncStateKey(accountId, folder), fallback)
+  }
+
+  setSyncState(accountId: string, folder: string, patch: Partial<SyncFolderState>): SyncFolderState {
+    const next = { ...this.getSyncState(accountId, folder), ...patch }
+    this.setSettingRaw(this.syncStateKey(accountId, folder), JSON.stringify(next))
+    return next
+  }
+
+  /**
+   * 同步前对齐 UIDVALIDITY：
+   * - 变更时把旧 UID 标记为负数（等待按 Message-ID 回绑），而不是直接丢数据
+   * - 返回是否需要全量回绑
+   */
+  prepareFolder(accountId: string, folder: string, uidValidity: string): FolderPrepareResult {
+    const state = this.getSyncState(accountId, folder)
+    const changed = Boolean(state.uidValidity && state.uidValidity !== uidValidity)
+    if (changed) {
+      this.runSql(
+        'UPDATE emails SET uid = -rowid, flags_dirty = 0 WHERE account_id = ? AND folder = ? AND uid > 0',
+        [accountId, folder]
+      )
+      this.setSyncState(accountId, folder, {
+        uidValidity,
+        highestUid: 0,
+        backfillTop: 0
+      })
+    } else if (!state.uidValidity) {
+      this.setSyncState(accountId, folder, { uidValidity })
+    }
+    const hasNegativeUids = Boolean(
+      this.queryOne(
+        'SELECT 1 FROM emails WHERE account_id = ? AND folder = ? AND uid < 0 LIMIT 1',
+        [accountId, folder]
+      )
+    )
+    const highestRow = this.queryOne(
+      'SELECT MAX(uid) AS max_uid FROM emails WHERE account_id = ? AND folder = ? AND uid > 0',
+      [accountId, folder]
+    )
+    return {
+      uidValidityChanged: changed,
+      highestUid: highestRow && highestRow.max_uid !== null ? Number(highestRow.max_uid) : 0,
+      backfillTop: this.getSyncState(accountId, folder).backfillTop,
+      hasNegativeUids
+    }
+  }
+
+  rebindByMessageId(accountId: string, folder: string, messageId: string, uid: number): boolean {
+    if (!messageId) return false
+    const row = this.queryOne(
+      `SELECT id FROM emails WHERE account_id = ? AND folder = ? AND message_id = ? AND uid < 0
+       ORDER BY rowid LIMIT 1`,
+      [accountId, folder, messageId]
+    )
+    if (!row) return false
+    this.runSql('UPDATE emails SET uid = ? WHERE id = ?', [uid, String(row.id)])
+    return true
+  }
+
+  /** UIDVALIDITY 变更后仍无法回绑的幽灵邮件，标记为删除（不展示） */
+  purgeOrphanNegativeUids(accountId: string, folder: string): number {
+    const rows = this.queryAll(
+      'SELECT id FROM emails WHERE account_id = ? AND folder = ? AND uid < 0',
+      [accountId, folder]
+    )
+    for (const row of rows) {
+      this.runSql('UPDATE emails SET is_deleted = 1, folder = ? WHERE id = ?', ['Trash', String(row.id)])
+    }
+    return rows.length
+  }
+
+  getHighestUid(accountId: string, folder = 'INBOX'): number {
+    const row = this.queryOne(
+      'SELECT MAX(uid) AS max_uid FROM emails WHERE account_id = ? AND folder = ? AND uid > 0',
+      [accountId, folder]
+    )
+    return row && row.max_uid !== null ? Number(row.max_uid) : 0
+  }
+
+  updateEmailAttachments(emailId: string, attachments: EmailAttachment[]): void {
+    this.runSql('UPDATE emails SET attachments_json = ?, has_attachments = ? WHERE id = ?', [
+      JSON.stringify(attachments),
+      attachments.length > 0 ? 1 : 0,
+      emailId
+    ])
+  }
+
+  listLocalUids(accountId: string, folder: string): number[] {
+    return this.queryAll(
+      'SELECT uid FROM emails WHERE account_id = ? AND folder = ? AND uid > 0',
+      [accountId, folder]
+    ).map((row) => Number(row.uid))
+  }
+
+  getLowestUid(accountId: string, folder = 'INBOX'): number {
+    const row = this.queryOne(
+      'SELECT MIN(uid) AS min_uid FROM emails WHERE account_id = ? AND folder = ? AND uid > 0',
+      [accountId, folder]
+    )
+    return row && row.min_uid !== null ? Number(row.min_uid) : 0
+  }
+
+  /** 服务器端的已读/星标变化；本地有未同步标记时不覆盖，避免冲掉用户操作 */
+  updateFlagsFromServer(accountId: string, folder: string, uid: number, isRead: boolean, isStarred: boolean): void {
+    this.runSql(
+      `UPDATE emails SET is_read = ?, is_starred = ?
+       WHERE account_id = ? AND folder = ? AND uid = ? AND flags_dirty = 0`,
+      [isRead ? 1 : 0, isStarred ? 1 : 0, accountId, folder, uid]
+    )
+  }
+
+  listPendingFlagEmails(accountId?: string, limit = 200): Array<{ id: string; accountId: string; folder: string; uid: number; isRead: boolean; isStarred: boolean; isDeleted: boolean }> {
+    const rows = accountId
+      ? this.queryAll(
+          'SELECT id, account_id, folder, uid, is_read, is_starred, is_deleted FROM emails WHERE flags_dirty = 1 AND account_id = ? AND uid > 0 LIMIT ?',
+          [accountId, limit]
+        )
+      : this.queryAll(
+          'SELECT id, account_id, folder, uid, is_read, is_starred, is_deleted FROM emails WHERE flags_dirty = 1 AND uid > 0 LIMIT ?',
+          [limit]
+        )
+    return rows.map((row) => ({
+      id: String(row.id),
+      accountId: String(row.account_id),
+      folder: String(row.folder),
+      uid: Number(row.uid),
+      isRead: Boolean(row.is_read),
+      isStarred: Boolean(row.is_starred),
+      isDeleted: Boolean(row.is_deleted)
+    }))
+  }
+
+  clearFlagsDirty(id: string): void {
+    this.runSql('UPDATE emails SET flags_dirty = 0 WHERE id = ?', [id])
   }
 
   // ---------- Emails ----------
@@ -422,6 +740,7 @@ export class DatabaseService {
       isStarred: Boolean(row.is_starred),
       spamReason: row.spam_reason ? String(row.spam_reason) : null,
       isArchived: Boolean(row.is_archived),
+      isDeleted: Boolean(row.is_deleted),
       hasAttachments: Boolean(row.has_attachments),
       attachments,
       aiCategory: row.ai_category ? (String(row.ai_category) as AiCategory) : null,
@@ -433,28 +752,10 @@ export class DatabaseService {
     }
   }
 
-  prepareInbox(accountId: string, validity: string): boolean {
-    const key = 'uidvalidity:INBOX:' + accountId
-    if (this.getSettingRaw(key) !== validity) {
-      // Keep cached mail and annotations while detaching obsolete remote IDs.
-      this.runSql("UPDATE emails SET uid = -rowid WHERE account_id = ? AND folder = 'INBOX' AND uid > 0", [accountId])
-      this.setSettingRaw(key, validity)
-    }
-    return Boolean(this.queryOne("SELECT 1 FROM emails WHERE account_id = ? AND folder = 'INBOX' AND uid < 0 LIMIT 1", [accountId]))
-  }
-
-  rebindInboxMessage(accountId: string, messageId: string, uid: number): void {
-    this.runSql(`UPDATE emails SET uid = ? WHERE id = (
-      SELECT id FROM emails WHERE account_id = ? AND folder = 'INBOX'
-      AND message_id = ? AND uid < 0 ORDER BY rowid LIMIT 1)`, [uid, accountId, messageId])
-  }
-
-  getHighestUid(accountId: string, folder = 'INBOX'): number {
-    const row = this.queryOne(
-      'SELECT MAX(uid) as max_uid FROM emails WHERE account_id = ? AND folder = ? AND uid > 0',
-      [accountId, folder]
-    )
-    return row && row.max_uid !== null ? Number(row.max_uid) : 0
+  /** 列表不返回正文，避免每次刷新都序列化上百封 HTML */
+  private toSummary(email: EmailMessage): EmailSummary {
+    const { textBody: _textBody, htmlBody: _htmlBody, ...rest } = email
+    return rest
   }
 
   upsertEmail(email: Omit<EmailMessage, 'id'> & { id?: string }): EmailMessage {
@@ -507,12 +808,149 @@ export class DatabaseService {
     return this.getEmailById(id)!
   }
 
+  /**
+   * 从服务器同步进来的邮件：保留本地已有的人工标记与 AI 结果，
+   * 只在本地没有未同步标记时更新服务器 flag。
+   */
+  insertServerEmail(
+    email: Omit<EmailMessage, 'id'> & {
+      id?: string
+      uidValidity?: string | null
+      spamReason?: string | null
+      isDeleted?: boolean
+    }
+  ): {
+    email: EmailMessage
+    created: boolean
+  } {
+    const existing = this.queryOne(
+      'SELECT id FROM emails WHERE account_id = ? AND folder = ? AND uid = ? AND uid > 0',
+      [email.accountId, email.folder, email.uid]
+    )
+    if (!existing) {
+      const byMessage = email.messageId
+        ? this.queryOne(
+            'SELECT id FROM emails WHERE account_id = ? AND message_id = ? AND uid < 0 ORDER BY rowid LIMIT 1',
+            [email.accountId, email.messageId]
+          )
+        : null
+      if (byMessage) {
+        const id = String(byMessage.id)
+        this.runSql(
+          `UPDATE emails SET uid = ?, folder = ?, uid_validity = ?, is_read = ?, is_starred = ?,
+             is_deleted = 0 WHERE id = ?`,
+          [email.uid, email.folder, email.uidValidity || null, email.isRead ? 1 : 0, email.isStarred ? 1 : 0, id]
+        )
+        this.updateEmailContent(id, email)
+        return { email: this.getEmailById(id)!, created: true }
+      }
+    }
+
+    // 同一文件夹里 Message-ID 相同即为同一封信（APPEND 与服务商自动保存可能各存一份）
+    const sameMessage =
+      !existing && email.messageId
+        ? this.queryOne(
+            "SELECT id FROM emails WHERE account_id = ? AND folder = ? AND message_id = ? AND message_id NOT LIKE '<uid-%' LIMIT 1",
+            [email.accountId, email.folder, email.messageId]
+          )
+        : null
+    if (sameMessage) {
+      // 本地副本（负 UID）遇到服务器同名邮件时回绑真实 UID，之后 flag 同步才能对上
+      this.runSql('UPDATE emails SET uid = ?, uid_validity = ? WHERE id = ?', [
+        email.uid,
+        email.uidValidity || null,
+        String(sameMessage.id)
+      ])
+      return { email: this.getEmailById(String(sameMessage.id))!, created: false }
+    }
+
+    const id = existing ? String(existing.id) : crypto.randomUUID()
+    if (existing) {
+      this.runSql(
+        `UPDATE emails SET uid_validity = ?, is_read = CASE WHEN flags_dirty = 1 THEN is_read ELSE ? END,
+           is_starred = CASE WHEN flags_dirty = 1 THEN is_starred ELSE ? END WHERE id = ?`,
+        [email.uidValidity || null, email.isRead ? 1 : 0, email.isStarred ? 1 : 0, id]
+      )
+      return { email: this.getEmailById(id)!, created: false }
+    }
+
+    this.runSql(
+      `INSERT INTO emails (
+        id, account_id, folder, uid, uid_validity, message_id, in_reply_to,
+        from_name, from_address, to_addresses, cc_addresses,
+        subject, snippet, text_body, html_body, date,
+        is_read, is_starred, is_archived, is_deleted, has_attachments, attachments_json, spam_reason,
+        ai_category, ai_priority, ai_summary, ai_action_items_json, ai_needs_reply, ai_processed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '[]', 0, NULL)`,
+      [
+        id,
+        email.accountId,
+        email.folder,
+        email.uid,
+        email.uidValidity || null,
+        email.messageId,
+        email.inReplyTo,
+        email.fromName,
+        email.fromAddress,
+        email.toAddresses,
+        email.ccAddresses,
+        email.subject,
+        email.snippet,
+        email.textBody,
+        email.htmlBody,
+        email.date,
+        email.isRead ? 1 : 0,
+        email.isStarred ? 1 : 0,
+        email.isArchived ? 1 : 0,
+        email.isDeleted ? 1 : 0,
+        email.hasAttachments ? 1 : 0,
+        JSON.stringify(email.attachments || []),
+        email.spamReason ?? null
+      ]
+    )
+    return { email: this.getEmailById(id)!, created: true }
+  }
+
+  private updateEmailContent(id: string, email: Omit<EmailMessage, 'id'>): void {
+    this.runSql(
+      `UPDATE emails SET
+        in_reply_to = ?, from_name = ?, from_address = ?, to_addresses = ?, cc_addresses = ?,
+        subject = ?, snippet = ?, text_body = ?, html_body = ?, date = ?,
+        has_attachments = ?, attachments_json = ?
+      WHERE id = ?`,
+      [
+        email.inReplyTo,
+        email.fromName,
+        email.fromAddress,
+        email.toAddresses,
+        email.ccAddresses,
+        email.subject,
+        email.snippet,
+        email.textBody,
+        email.htmlBody,
+        email.date,
+        email.hasAttachments ? 1 : 0,
+        JSON.stringify(email.attachments || []),
+        id
+      ]
+    )
+  }
+
   getEmailById(id: string): EmailMessage | null {
     const row = this.queryOne('SELECT * FROM emails WHERE id = ?', [id])
     return row ? this.mapEmail(row) : null
   }
 
-  listEmails(filter: EmailListFilter = {}): EmailMessage[] {
+  getEmailByMessageId(accountId: string, messageId: string): EmailMessage | null {
+    if (!messageId) return null
+    const row = this.queryOne('SELECT * FROM emails WHERE account_id = ? AND message_id = ? ORDER BY rowid LIMIT 1', [
+      accountId,
+      messageId
+    ])
+    return row ? this.mapEmail(row) : null
+  }
+
+  private buildListWhere(filter: EmailListFilter): { clause: string; params: SqlValue[] } {
     const where: string[] = []
     const params: SqlValue[] = []
 
@@ -522,15 +960,32 @@ export class DatabaseService {
     }
 
     const folder = filter.folder || 'inbox'
-    where.push(folder === 'spam' ? "COALESCE(spam_reason, '') <> ''" : "COALESCE(spam_reason, '') = ''")
-    if (folder === 'inbox') {
-      where.push("folder = 'INBOX' AND is_archived = 0")
-    } else if (folder === 'starred') {
-      where.push('is_starred = 1')
-    } else if (folder === 'archive') {
-      where.push('is_archived = 1')
-    } else if (folder === 'sent') {
-      where.push("folder = 'Sent'")
+    switch (folder) {
+      case 'spam':
+        where.push("COALESCE(spam_reason, '') <> '' AND is_deleted = 0")
+        break
+      case 'inbox':
+        where.push("COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_deleted = 0")
+        break
+      case 'starred':
+        where.push("COALESCE(spam_reason, '') = '' AND is_starred = 1 AND is_deleted = 0")
+        break
+      case 'archive':
+        where.push("COALESCE(spam_reason, '') = '' AND is_archived = 1 AND is_deleted = 0")
+        break
+      case 'sent':
+        where.push("folder = 'Sent' AND is_deleted = 0")
+        break
+      case 'trash':
+        where.push('is_deleted = 1')
+        break
+      case 'drafts':
+        where.push('1 = 0')
+        break
+      case 'all':
+      default:
+        where.push('is_deleted = 0')
+        break
     }
 
     if (filter.aiCategory) {
@@ -547,39 +1002,42 @@ export class DatabaseService {
     }
 
     if (filter.search && filter.search.trim()) {
-      const q = `%${filter.search.trim()}%`
+      const pattern = toLikePattern(filter.search.trim())
       where.push(
-        '(subject LIKE ? OR from_name LIKE ? OR from_address LIKE ? OR snippet LIKE ? OR text_body LIKE ? OR ai_summary LIKE ?)'
+        `(subject LIKE ? ESCAPE '\\' OR from_name LIKE ? ESCAPE '\\' OR from_address LIKE ? ESCAPE '\\'
+          OR to_addresses LIKE ? ESCAPE '\\' OR cc_addresses LIKE ? ESCAPE '\\'
+          OR snippet LIKE ? ESCAPE '\\' OR text_body LIKE ? ESCAPE '\\'
+          OR ai_summary LIKE ? ESCAPE '\\' OR attachments_json LIKE ? ESCAPE '\\')`
       )
-      params.push(q, q, q, q, q, q)
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern)
     }
 
-    const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''
-    const limit = filter.limit || 100
-    const offset = filter.offset || 0
+    return { clause: where.length > 0 ? 'WHERE ' + where.join(' AND ') : '', params }
+  }
 
+  listEmails(filter: EmailListFilter = {}): EmailListResult {
+    const { clause, params } = this.buildListWhere(filter)
+    const limit = Math.min(Math.max(filter.limit || 50, 1), 200)
+    const offset = Math.max(filter.offset || 0, 0)
+    const totalRow = this.queryOne(`SELECT COUNT(*) AS cnt FROM emails ${clause}`, params)
+    const total = totalRow ? Number(totalRow.cnt || 0) : 0
     const rows = this.queryAll(
-      `SELECT * FROM emails ${whereClause} ORDER BY date DESC LIMIT ? OFFSET ?`,
+      `SELECT * FROM emails ${clause} ORDER BY date DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset]
     )
-    return rows.map((r) => this.mapEmail(r))
+    const emails = rows.map((row) => this.toSummary(this.mapEmail(row)))
+    return { emails, total, hasMore: offset + emails.length < total }
   }
 
   listUntriagedEmails(accountId?: string, limit = 15): EmailMessage[] {
-    if (accountId) {
-      return this.queryAll(
-        `SELECT * FROM emails
-         WHERE account_id = ? AND folder = 'INBOX' AND ai_processed_at IS NULL
-         ORDER BY date DESC LIMIT ?`,
-        [accountId, limit]
-      ).map((r) => this.mapEmail(r))
-    }
-    return this.queryAll(
-      `SELECT * FROM emails
-       WHERE folder = 'INBOX' AND ai_processed_at IS NULL
-       ORDER BY date DESC LIMIT ?`,
-      [limit]
-    ).map((r) => this.mapEmail(r))
+    const base = `SELECT * FROM emails
+       WHERE folder = 'INBOX' AND is_deleted = 0 AND ai_processed_at IS NULL
+       ${accountId ? 'AND account_id = ?' : ''}
+       ORDER BY ai_processed_at IS NULL DESC, date ASC LIMIT ?`
+    const rows = accountId
+      ? this.queryAll(base, [accountId, limit])
+      : this.queryAll(base, [limit])
+    return rows.map((r) => this.mapEmail(r))
   }
 
   updateEmailFlags(
@@ -588,9 +1046,12 @@ export class DatabaseService {
       isRead: boolean
       isStarred: boolean
       isArchived: boolean
+      isDeleted: boolean
+      spamReason: string | null
       aiCategory: AiCategory | null
     }>,
-    actor: ActionLog['actor'] = 'user'
+    actor: ActionLog['actor'] = 'user',
+    options: { markDirty?: boolean } = {}
   ): EmailMessage | null {
     const sets: string[] = []
     const params: SqlValue[] = []
@@ -606,43 +1067,99 @@ export class DatabaseService {
       sets.push('is_archived = ?')
       params.push(patch.isArchived ? 1 : 0)
     }
+    if (patch.isDeleted !== undefined) {
+      sets.push('is_deleted = ?')
+      params.push(patch.isDeleted ? 1 : 0)
+    }
+    if (patch.spamReason !== undefined) {
+      sets.push('spam_reason = ?')
+      params.push(patch.spamReason)
+    }
     if (patch.aiCategory !== undefined) {
       sets.push('ai_category = ?')
       params.push(patch.aiCategory)
     }
     if (sets.length === 0) return this.getEmailById(id)
 
+    const shouldMarkDirty = options.markDirty ?? (patch.isRead !== undefined || patch.isStarred !== undefined)
+    if (shouldMarkDirty) sets.push('flags_dirty = 1')
+
     this.runSql(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`, [...params, id])
     this.logAction(actor, 'update_email', id, JSON.stringify(patch))
     return this.getEmailById(id)
   }
 
-  restoreSpam(id: string): void {
-    this.runSql("UPDATE emails SET spam_reason = '', is_archived = 0 WHERE id = ? AND COALESCE(spam_reason, '') <> ''", [id])
+  /** 移到回收站（软删除），本地与后续 IMAP 删除同步都以 is_deleted 为准 */
+  trashEmail(id: string, actor: ActionLog['actor'] = 'user'): EmailMessage | null {
+    this.runSql("UPDATE emails SET is_deleted = 1, is_archived = 0, folder = CASE WHEN folder = 'Drafts' THEN folder ELSE 'Trash' END WHERE id = ?", [id])
+    this.logAction(actor, 'trash_email', id, '')
+    return this.getEmailById(id)
   }
 
-  saveEmailTriage(id: string, triage: AiTriageResult): EmailMessage | null {
-    this.runSql(
-      `UPDATE emails SET
-        ai_category = ?,
-        ai_priority = ?,
-        ai_summary = ?,
-        ai_action_items_json = ?,
-        ai_needs_reply = ?,
-        spam_reason = CASE WHEN folder = 'INBOX' AND spam_reason IS NOT '' THEN ? ELSE spam_reason END,
-        ai_processed_at = ?
-      WHERE id = ?`,
-      [
-        triage.category,
-        triage.priority,
-        triage.summary,
-        JSON.stringify(triage.actionItems || []),
-        triage.needsReply ? 1 : 0,
-        triage.spamReason,
-        new Date().toISOString(),
-        id
-      ]
-    )
+  restoreEmail(id: string, actor: ActionLog['actor'] = 'user'): EmailMessage | null {
+    this.runSql("UPDATE emails SET is_deleted = 0, folder = CASE WHEN folder = 'Trash' THEN 'INBOX' ELSE folder END WHERE id = ?", [id])
+    this.logAction(actor, 'restore_email', id, '')
+    return this.getEmailById(id)
+  }
+
+  deleteEmailPermanently(id: string): void {
+    removeEmailAttachments(id)
+    this.runSql('DELETE FROM emails WHERE id = ?', [id])
+    this.logAction('user', 'delete_email', id, '')
+  }
+
+  markSpam(id: string, reason: string): EmailMessage | null {
+    this.runSql("UPDATE emails SET spam_reason = ?, is_archived = 0 WHERE id = ?", [reason || '手动标记为垃圾邮件', id])
+    this.logAction('user', 'mark_spam', id, reason)
+    return this.getEmailById(id)
+  }
+
+  restoreSpam(id: string): void {
+    this.runSql("UPDATE emails SET spam_reason = '', is_archived = 0 WHERE id = ? AND COALESCE(spam_reason, '') <> ''", [id])
+    this.logAction('user', 'restore_spam', id, '')
+  }
+
+  /**
+   * 保存 AI 分析结果。
+   * preserveSpam=true 时不会因为模型这次没给理由就取消垃圾标记（只有用户显式恢复才清空）。
+   */
+  saveEmailTriage(id: string, triage: AiTriageResult, options: { preserveSpam?: boolean } = {}): EmailMessage | null {
+    if (options.preserveSpam) {
+      this.runSql(
+        `UPDATE emails SET
+          ai_category = ?, ai_priority = ?, ai_summary = ?, ai_action_items_json = ?,
+          ai_needs_reply = ?, ai_processed_at = ?
+        WHERE id = ?`,
+        [
+          triage.category,
+          triage.priority,
+          triage.summary,
+          JSON.stringify(triage.actionItems || []),
+          triage.needsReply ? 1 : 0,
+          new Date().toISOString(),
+          id
+        ]
+      )
+    } else {
+      this.runSql(
+        `UPDATE emails SET
+          ai_category = ?, ai_priority = ?, ai_summary = ?, ai_action_items_json = ?,
+          ai_needs_reply = ?,
+          spam_reason = CASE WHEN folder = 'INBOX' AND COALESCE(spam_reason, '') = '' THEN ? ELSE spam_reason END,
+          ai_processed_at = ?
+        WHERE id = ?`,
+        [
+          triage.category,
+          triage.priority,
+          triage.summary,
+          JSON.stringify(triage.actionItems || []),
+          triage.needsReply ? 1 : 0,
+          triage.spamReason,
+          new Date().toISOString(),
+          id
+        ]
+      )
+    }
     return this.getEmailById(id)
   }
 
@@ -655,12 +1172,24 @@ export class DatabaseService {
       return row ? Number(row.cnt || 0) : 0
     }
 
-    const spam = countQuery(`SELECT COUNT(*) AS cnt FROM emails WHERE COALESCE(spam_reason, '') <> '' ${accFilter}`)
-    const inbox = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 ${accFilter}`)
-    const unread = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_read = 0 ${accFilter}`)
-    const starred = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND is_starred = 1 ${accFilter}`)
-    const needsReply = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND ai_needs_reply = 1 ${accFilter}`)
-    const archive = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND is_archived = 1 ${accFilter}`)
+    const spam = countQuery(`SELECT COUNT(*) AS cnt FROM emails WHERE COALESCE(spam_reason, '') <> '' AND is_deleted = 0 ${accFilter}`)
+    const inbox = countQuery(
+      `SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_deleted = 0 ${accFilter}`
+    )
+    const unread = countQuery(
+      `SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_deleted = 0 AND is_read = 0 ${accFilter}`
+    )
+    const starred = countQuery(
+      `SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND is_starred = 1 AND is_deleted = 0 ${accFilter}`
+    )
+    const needsReply = countQuery(
+      `SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_deleted = 0 AND ai_needs_reply = 1 ${accFilter}`
+    )
+    const archive = countQuery(
+      `SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND is_archived = 1 AND is_deleted = 0 ${accFilter}`
+    )
+    const trash = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE is_deleted = 1 ${accFilter}`)
+    const sent = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE folder = 'Sent' AND is_deleted = 0 ${accFilter}`)
     const drafts = countQuery(
       accountId ? 'SELECT COUNT(*) as cnt FROM drafts WHERE account_id = ?' : 'SELECT COUNT(*) as cnt FROM drafts',
       params
@@ -668,7 +1197,7 @@ export class DatabaseService {
 
     const catRows = this.queryAll(
       `SELECT ai_category, COUNT(*) as cnt FROM emails
-       WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND ai_category IS NOT NULL ${accFilter}
+       WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_deleted = 0 AND ai_category IS NOT NULL ${accFilter}
        GROUP BY ai_category`,
       params
     )
@@ -679,21 +1208,29 @@ export class DatabaseService {
       }
     }
 
-    return { spam, inbox, unread, starred, needsReply, archive, drafts, categories }
+    return { spam, inbox, unread, starred, needsReply, archive, drafts, trash, sent, categories }
   }
 
   // ---------- Drafts ----------
 
   private mapDraft(row: RowObject): Draft {
+    let attachments: EmailAttachment[] = []
+    try {
+      attachments = JSON.parse(String(row.attachments_json || '[]'))
+    } catch {
+      attachments = []
+    }
     return {
       id: String(row.id),
       accountId: String(row.account_id),
       toAddresses: String(row.to_addresses || ''),
       ccAddresses: String(row.cc_addresses || ''),
+      bccAddresses: String(row.bcc_addresses || ''),
       subject: String(row.subject || ''),
       body: String(row.body || ''),
       inReplyToEmailId: row.in_reply_to_email_id ? String(row.in_reply_to_email_id) : null,
       createdBy: String(row.created_by) as Draft['createdBy'],
+      attachments,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at)
     }
@@ -701,13 +1238,16 @@ export class DatabaseService {
 
   listDrafts(accountId?: string): Draft[] {
     if (accountId) {
-      return this.queryAll('SELECT * FROM drafts WHERE account_id = ? ORDER BY updated_at DESC', [
-        accountId
-      ]).map((r) => this.mapDraft(r))
+      return this.queryAll('SELECT * FROM drafts WHERE account_id = ? ORDER BY updated_at DESC', [accountId]).map((r) =>
+        this.mapDraft(r)
+      )
     }
-    return this.queryAll('SELECT * FROM drafts ORDER BY updated_at DESC').map((r) =>
-      this.mapDraft(r)
-    )
+    return this.queryAll('SELECT * FROM drafts ORDER BY updated_at DESC').map((r) => this.mapDraft(r))
+  }
+
+  getDraft(id: string): Draft | null {
+    const row = this.queryOne('SELECT * FROM drafts WHERE id = ?', [id])
+    return row ? this.mapDraft(row) : null
   }
 
   saveDraft(input: {
@@ -715,41 +1255,86 @@ export class DatabaseService {
     accountId: string
     toAddresses: string
     ccAddresses?: string
+    bccAddresses?: string
     subject: string
     body: string
     inReplyToEmailId?: string | null
     createdBy?: Draft['createdBy']
+    attachments?: EmailAttachment[]
   }): Draft {
     const now = new Date().toISOString()
     const id = input.id || crypto.randomUUID()
     const existing = this.queryOne('SELECT id FROM drafts WHERE id = ?', [id])
+    const attachmentsJson = JSON.stringify(input.attachments || [])
     if (existing) {
       this.runSql(
-        `UPDATE drafts SET to_addresses = ?, cc_addresses = ?, subject = ?, body = ?, updated_at = ? WHERE id = ?`,
-        [input.toAddresses, input.ccAddresses || '', input.subject, input.body, now, id]
+        `UPDATE drafts SET account_id = ?, to_addresses = ?, cc_addresses = ?, bcc_addresses = ?,
+          subject = ?, body = ?, in_reply_to_email_id = COALESCE(?, in_reply_to_email_id),
+          attachments_json = ?, updated_at = ? WHERE id = ?`,
+        [
+          input.accountId,
+          input.toAddresses,
+          input.ccAddresses || '',
+          input.bccAddresses || '',
+          input.subject,
+          input.body,
+          input.inReplyToEmailId || null,
+          attachmentsJson,
+          now,
+          id
+        ]
       )
     } else {
       this.runSql(
-        `INSERT INTO drafts (id, account_id, to_addresses, cc_addresses, subject, body, in_reply_to_email_id, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO drafts (id, account_id, to_addresses, cc_addresses, bcc_addresses, subject, body,
+           in_reply_to_email_id, created_by, attachments_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           input.accountId,
           input.toAddresses,
           input.ccAddresses || '',
+          input.bccAddresses || '',
           input.subject,
           input.body,
           input.inReplyToEmailId || null,
           input.createdBy || 'user',
+          attachmentsJson,
           now,
           now
         ]
       )
     }
-    return this.mapDraft(this.queryOne('SELECT * FROM drafts WHERE id = ?', [id])!)
+    return this.getDraft(id)!
+  }
+
+  setDraftServerUid(id: string, folder: string, uid: number | null): void {
+    this.runSql('UPDATE drafts SET imap_folder = ?, imap_uid = ? WHERE id = ?', [folder, uid, id])
+  }
+
+  getDraftServerRef(id: string): { folder: string | null; uid: number | null } {
+    const row = this.queryOne('SELECT imap_folder, imap_uid FROM drafts WHERE id = ?', [id])
+    if (!row) return { folder: null, uid: null }
+    return {
+      folder: row.imap_folder ? String(row.imap_folder) : null,
+      uid: row.imap_uid !== null && row.imap_uid !== undefined ? Number(row.imap_uid) : null
+    }
   }
 
   deleteDraft(id: string): void {
+    const draft = this.getDraft(id)
+    if (draft) {
+      for (const item of draft.attachments || []) {
+        const staged = (item as EmailAttachment & { path?: string }).path
+        if (staged && fs.existsSync(staged)) {
+          try {
+            fs.rmSync(staged, { force: true })
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
     this.runSql('DELETE FROM drafts WHERE id = ?', [id])
   }
 
@@ -768,9 +1353,7 @@ export class DatabaseService {
   }
 
   listRules(): AiRule[] {
-    return this.queryAll('SELECT * FROM ai_rules ORDER BY created_at DESC').map((r) =>
-      this.mapRule(r)
-    )
+    return this.queryAll('SELECT * FROM ai_rules ORDER BY created_at DESC').map((r) => this.mapRule(r))
   }
 
   saveRule(input: {
@@ -786,27 +1369,12 @@ export class DatabaseService {
     if (existing) {
       this.runSql(
         'UPDATE ai_rules SET name = ?, instruction = ?, action = ?, target_category = ?, enabled = ? WHERE id = ?',
-        [
-          input.name,
-          input.instruction,
-          input.action,
-          input.targetCategory || null,
-          input.enabled === false ? 0 : 1,
-          id
-        ]
+        [input.name, input.instruction, input.action, input.targetCategory || null, input.enabled === false ? 0 : 1, id]
       )
     } else {
       this.runSql(
         'INSERT INTO ai_rules (id, name, instruction, action, target_category, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [
-          id,
-          input.name,
-          input.instruction,
-          input.action,
-          input.targetCategory || null,
-          input.enabled === false ? 0 : 1,
-          new Date().toISOString()
-        ]
+        [id, input.name, input.instruction, input.action, input.targetCategory || null, input.enabled === false ? 0 : 1, new Date().toISOString()]
       )
     }
     return this.mapRule(this.queryOne('SELECT * FROM ai_rules WHERE id = ?', [id])!)
@@ -818,19 +1386,20 @@ export class DatabaseService {
 
   // ---------- Configs ----------
 
+  private defaultAiConfig(): AiConfig {
+    return {
+      provider: 'openai-compatible',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: '',
+      model: 'deepseek-chat',
+      fastModel: 'deepseek-chat',
+      autoTriageOnSync: true,
+      maxEmailsPerSync: 15
+    }
+  }
+
   getAiConfig(includeSecret = false): AiConfig {
-    const raw = this.getSettingRaw('ai_config')
-    const parsed: AiConfig = raw
-      ? JSON.parse(raw)
-      : {
-          provider: 'openai-compatible',
-          baseUrl: 'https://api.deepseek.com/v1',
-          apiKey: '',
-          model: 'deepseek-chat',
-          fastModel: 'deepseek-chat',
-          autoTriageOnSync: true,
-          maxEmailsPerSync: 15
-        }
+    const parsed = this.readSettingJson<AiConfig>('ai_config', this.defaultAiConfig())
     return {
       ...parsed,
       apiKey: includeSecret ? decryptSecret(parsed.apiKey || '') : '',
@@ -869,10 +1438,15 @@ export class DatabaseService {
   }
 
   getReportState(now = new Date()): ReportState {
-    const raw = this.getSettingRaw('daily_report')
-    if (raw) return JSON.parse(raw)
-    const state = { enabled: true, time: '18:00', nextDue: this.nextReportTime('18:00', now), last: null }
-    this.setSettingRaw('daily_report', JSON.stringify(state))
+    const fallback: ReportState = {
+      enabled: true,
+      time: '18:00',
+      nextDue: this.nextReportTime('18:00', now),
+      last: null
+    }
+    const state = this.readSettingJson<ReportState>('daily_report', fallback)
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(state.time || '')) state.time = '18:00'
+    if (!state.nextDue) state.nextDue = this.nextReportTime(state.time, now)
     return state
   }
 
@@ -888,14 +1462,26 @@ export class DatabaseService {
   previewReport(now = new Date()): MailReport {
     const from = new Date(now.getTime() - 24 * 3600000).toISOString()
     const through = now.toISOString()
-    const row = this.queryOne(`SELECT COUNT(*) AS received,
-      COUNT(CASE WHEN ai_category = 'important' OR ai_priority = 'high' THEN 1 END) AS important
-      FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND date > ? AND date <= ?`, [from, through])!
-    const pendingFilter = "COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND ai_needs_reply = 1"
+    const row = this.queryOne(
+      `SELECT COUNT(*) AS received,
+        COUNT(CASE WHEN ai_category = 'important' OR ai_priority = 'high' THEN 1 END) AS important
+      FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_deleted = 0 AND date > ? AND date <= ?`,
+      [from, through]
+    )!
+    const pendingFilter =
+      "COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_deleted = 0 AND ai_needs_reply = 1"
     const pending = Number(this.queryOne('SELECT COUNT(*) AS n FROM emails WHERE ' + pendingFilter)!.n)
-    const subjects = this.queryAll('SELECT subject FROM emails WHERE ' + pendingFilter +
-      ' ORDER BY date DESC, id LIMIT 5').map(r => String(r.subject))
-    return { from, through, received: Number(row.received), important: Number(row.important), pending, subjects }
+    const subjects = this.queryAll(
+      'SELECT subject FROM emails WHERE ' + pendingFilter + ' ORDER BY date DESC, id LIMIT 5'
+    ).map((r) => String(r.subject))
+    return {
+      from,
+      through,
+      received: Number(row.received),
+      important: Number(row.important),
+      pending,
+      subjects
+    }
   }
 
   takeDueReport(now = new Date()): MailReport | null {
@@ -909,14 +1495,26 @@ export class DatabaseService {
   }
 
   getMcpConfig(): McpConfig {
-    const raw = this.getSettingRaw('mcp_config')
-    if (raw) return JSON.parse(raw)
-    return {
+    const fallback: McpConfig = {
       enabled: true,
       port: 3847,
       token: crypto.randomBytes(24).toString('hex'),
       allowSendEmail: false
     }
+    const config = this.readSettingJson<McpConfig>('mcp_config', fallback)
+    if (!Number.isInteger(config.port) || config.port < 1024 || config.port > 65535) {
+      config.port = fallback.port
+    }
+    if (!config.token) {
+      config.token = fallback.token
+    } else if (config.token.startsWith('enc:v1:') || config.token.startsWith('plain:v1:')) {
+      try {
+        config.token = decryptSecret(config.token)
+      } catch {
+        config.token = fallback.token
+      }
+    }
+    return config
   }
 
   saveMcpConfig(input: Partial<McpConfig>): McpConfig {
@@ -927,7 +1525,18 @@ export class DatabaseService {
       token: input.token ?? current.token,
       allowSendEmail: input.allowSendEmail ?? current.allowSendEmail
     }
-    this.setSettingRaw('mcp_config', JSON.stringify(next))
+    if (!Number.isInteger(next.port) || next.port < 1024 || next.port > 65535) {
+      throw new Error('监听端口必须是 1024–65535 之间的整数')
+    }
+    let storedToken = next.token
+    try {
+      if (safeStorage.isEncryptionAvailable() && next.token && !next.token.startsWith('enc:v1:')) {
+        storedToken = encryptSecret(next.token)
+      }
+    } catch {
+      storedToken = next.token
+    }
+    this.setSettingRaw('mcp_config', JSON.stringify({ ...next, token: storedToken }))
     return next
   }
 
@@ -938,6 +1547,28 @@ export class DatabaseService {
       'INSERT INTO action_logs (id, actor, action, target_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       [crypto.randomUUID(), actor, action, targetId, detail, new Date().toISOString()]
     )
+    this.trimActionLogs()
+  }
+
+  private trimActionLogs(): void {
+    const row = this.queryOne('SELECT COUNT(*) AS n FROM action_logs')
+    const count = row ? Number(row.n || 0) : 0
+    if (count <= 5000) return
+    this.runSql(
+      'DELETE FROM action_logs WHERE id IN (SELECT id FROM action_logs ORDER BY created_at ASC LIMIT ?)',
+      [count - 5000]
+    )
+  }
+
+  listActionLogs(limit = 100): ActionLog[] {
+    return this.queryAll('SELECT * FROM action_logs ORDER BY created_at DESC LIMIT ?', [limit]).map((row) => ({
+      id: String(row.id),
+      actor: String(row.actor) as ActionLog['actor'],
+      action: String(row.action),
+      targetId: String(row.target_id),
+      detail: String(row.detail),
+      createdAt: String(row.created_at)
+    }))
   }
 
   // ---------- Demo Data ----------
@@ -963,7 +1594,7 @@ export class DatabaseService {
       })
 
     const now = Date.now()
-    const samples: Array<Omit<EmailMessage, 'id'>> = [
+    const samples: Array<Omit<EmailMessage, 'id' | 'isDeleted'>> = [
       {
         accountId: account.id,
         folder: 'INBOX',
@@ -983,10 +1614,8 @@ export class DatabaseService {
         isRead: false,
         isStarred: true,
         isArchived: false,
-        hasAttachments: true,
-        attachments: [
-          { filename: 'Q4_Release_Schedule.pdf', contentType: 'application/pdf', size: 284120 }
-        ],
+        hasAttachments: false,
+        attachments: [],
         aiCategory: 'important',
         aiPriority: 'high',
         aiSummary: '产品总监请求在周四 17:00 前确认 MCP 发件二次确认方案及 macOS 签名证书状态。',
@@ -1013,10 +1642,8 @@ export class DatabaseService {
         isRead: false,
         isStarred: false,
         isArchived: false,
-        hasAttachments: true,
-        attachments: [
-          { filename: 'Aliyun_Invoice_202611.pdf', contentType: 'application/pdf', size: 96420 }
-        ],
+        hasAttachments: false,
+        attachments: [],
         aiCategory: 'finance',
         aiPriority: 'medium',
         aiSummary: '阿里云 2026 年 11 月账单 ¥368.50 已扣款，附电子发票 PDF。',
@@ -1082,8 +1709,8 @@ export class DatabaseService {
       }
     ]
 
-    for (const s of samples) {
-      this.upsertEmail(s)
+    for (const sample of samples) {
+      this.upsertEmail({ ...sample, isDeleted: false })
     }
 
     return { account, count: samples.length }

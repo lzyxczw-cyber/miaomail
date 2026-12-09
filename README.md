@@ -18,38 +18,48 @@
 
 | 模块 | 核心能力 |
 | :--- | :--- |
-| **多邮箱接入与引导** | 内置 QQ、网易 163/126、Gmail、Outlook、iCloud、腾讯企业邮、阿里企业邮及自定义 IMAP/SMTP；输入邮箱自动识别服务商，提供 3 步授权码获取指引与连接排错提示 |
-| **本地优先与隐私保护** | 邮件元数据与正文存于本机 SQLite，HTML 邮件经 DOMPurify 净化后在沙箱 iframe 中渲染；邮箱授权码与 AI API Key 经 macOS 钥匙串（`safeStorage`）加密存储，不上传第三方服务器 |
+| **多邮箱接入与管理** | 内置 QQ、网易 163/126、Gmail、Outlook、iCloud、腾讯企业邮、阿里企业邮及自定义 IMAP/SMTP；输入邮箱自动识别服务商，未收录域名自动切换「自定义」；支持账号编辑、删除与连接排错提示 |
+| **完整收发能力** | 收件 / 发送 / 回复 / 全部回复 / 转发；抄送（CC）与密送（BCC）；附件接收、下载、另存为、随邮件发送；回收站与永久删除 |
+| **多文件夹同步** | 同步收件箱、已发送、垃圾箱、回收站；已读/星标/删除状态写回服务器（IMAP STORE），并增量同步服务器端状态；发信后自动 APPEND 到服务器「已发送」 |
+| **本地优先与隐私保护** | 邮件元数据与正文存于本机 SQLite，HTML 邮件经 DOMPurify 净化后在无脚本沙箱 iframe 中渲染；**远程图片与追踪像素默认拦截**，可手动「显示图片」；邮箱授权码、AI API Key、MCP Token 均经 macOS 钥匙串（`safeStorage`）加密存储 |
 | **AI 自动分拣与摘要** | 每 5 分钟自动同步并生成中文一句话摘要、7 大智能分类、优先级评分、待办提取与「待回复」标记 |
-| **AI 垃圾邮件拦截** | 自动识别广告与垃圾邮件并移入「垃圾邮件」，展示拦截理由且支持一键恢复至收件箱 |
+| **AI 垃圾邮件拦截** | 自动识别广告与垃圾邮件并移入「垃圾邮件」，展示拦截理由且支持一键恢复；服务器垃圾箱邮件也会归入该视图 |
 | **自然语言自动化规则** | 用中文自然语言编写规则（如「将发票与账单自动归类到账单财务」），由 AI 自动评估并执行归类、加星、已读或归档 |
-| **AI 帮写回复 & 收件箱问答** | 支持按「专业礼貌 / 简短直接 / 友好自然」语气结合上下文一键起草回复；侧边抽屉支持自然语言检索与问答本地邮件 |
+| **AI 帮写回复 & 收件箱问答** | 支持按「专业礼貌 / 简短直接 / 友好自然」语气结合上下文一键起草回复，草稿标注「AI 生成，请核对」；侧边抽屉支持自然语言检索与问答本地邮件 |
 | **每日邮件简报** | 自定义提醒时间，通过 macOS 原生系统通知推送近 24 小时收件、重要邮件与待回复汇总（休眠错过自动补发） |
-| **内置本地 MCP Server** | 仅监听 `127.0.0.1` + Bearer Token 鉴权，内置 7 个标准化 MCP Tool，支持一键配置 Codex / Cursor / Claude Desktop，并实时审计外部 Agent 调用日志 |
+| **内置本地 MCP Server** | 仅监听 `127.0.0.1` + Bearer Token 鉴权（不支持 URL query token），内置 7 个标准化 MCP Tool，支持一键配置 Codex / Cursor / Claude Desktop，并实时审计外部 Agent 调用日志（同时写入本地审计表） |
 
 ---
 
 ## 核心特性详解
 
 ### 1. 引导式多邮箱接入
-* **自动识别与分步引导**：输入邮箱地址即可自动匹配 QQ、163、126、Gmail、Outlook、iCloud 等常用服务商；针对需要授权码/应用专用密码的邮箱，内置 3 步获取教程与网页版直达链接。
-* **开箱即体验**：首次打开如果不方便立即配置真实邮箱，可点击首页 **「载入演示收件箱」**，立即体验 AI 分拣、收件箱问答与 MCP 互联。
+* 输入邮箱地址即可自动匹配 QQ、163、126、Gmail、Outlook、iCloud 等常用服务商；针对需要授权码/应用专用密码的邮箱，内置 3 步获取教程与网页版直达链接。
+* 自有域名（企业邮、自建邮局）未命中内置服务商时，会自动切换到「自定义 IMAP / SMTP」并提示填写服务器地址，避免误用其它服务商的服务器。
+* 「邮箱账号 → ⋯」可编辑服务器配置或删除账号；删除账号会一并清理本机缓存邮件与附件，服务器上的邮件不受影响。
+* 首次打开如果不方便立即配置真实邮箱，可点击首页 **「载入演示收件箱」**，立即体验 AI 分拣、收件箱问答与 MCP 互联。
 
 ### 2. BYOK 多模型 AI 引擎（自带 Key，零订阅绑定）
 * 原生支持 **OpenAI 兼容接口**（DeepSeek、OpenAI、通义千问、Kimi、OpenRouter、本地 Ollama 等）以及 **Anthropic Claude**、**Google Gemini**，支持一键拉取服务商可用模型列表。
 * **双模型分工**：可分别配置「主力模型（写作 / 收件箱问答）」与「轻量模型（自动分类 / 摘要 / 垃圾邮件拦截）」，兼顾质量与成本。
+* AI 调用带超时与有限重试；切换服务商/服务地址后必须重新填写 API Key，避免把旧密钥发往新地址。
 
-### 3. 内置本地 MCP Server（与其他 AI Agent 安全互联）
-* 客户端内置 **Streamable HTTP MCP Server**（仅监听本机 `127.0.0.1`，默认端口 `3847`，带随机 Bearer Token 鉴权），并附带 `scripts/mcp-bridge.mjs` 支持 Stdio 桥接。
+### 3. 邮件阅读与隐私
+* HTML 正文在 `sandbox` iframe 中渲染，文档级 CSP 禁止脚本、表单与外部资源；远程图片（含 CSS 背景图、追踪像素）默认不加载，顶部提供「显示图片」开关。
+* 邮件中的链接一律交给系统浏览器打开，不会在应用内导航到外部页面。
+* 正文提取会先剥离 `<style>`/`<script>` 再转纯文本，因此 AI 摘要、搜索不会读到 CSS/JS 代码。
+
+### 4. 内置本地 MCP Server（与其他 AI Agent 安全互联）
+* 客户端内置 **Streamable HTTP MCP Server**（仅监听本机 `127.0.0.1`，默认端口 `3847`，随机 Bearer Token 鉴权，比较使用常量时间），并附带 `scripts/mcp-bridge.mjs` 支持 Stdio 桥接（带超时与消息大小上限）。
 * 暴露 **7 个标准化 MCP Tool**：
   * `list_accounts` — 获取已配置邮箱与各文件夹统计
-  * `search_emails` — 按关键词、分类、未读/待回复状态检索本地邮件
+  * `search_emails` — 按关键词、分类、未读/待回复状态检索本地邮件（支持 offset 分页）
   * `get_email` — 读取指定邮件完整内容、附件信息与 AI 分析结果
   * `get_inbox_digest` — 获取未读邮件与待回复邮件的 AI 简报与待办清单
-  * `create_draft` — 安全创建本地草稿供人工审核
+  * `create_draft` — 安全创建本地草稿供人工审核（多账号时必须显式传 accountId）
   * `organize_email` — 标记已读 / 星标 / 归档 / 修改分类
   * `send_email` — 直接发送邮件（**默认关闭**，需在设置中手动开启以保障安全）
-* 客户端「设置 → MCP 服务」支持**一键配置 Codex / Cursor / Claude Desktop**，也可一键复制 Streamable HTTP / Stdio JSON 配置。
+* 客户端「设置 → MCP 服务」支持**一键配置 Codex / Cursor / Claude Desktop**，也可一键复制 Streamable HTTP / Stdio JSON 配置；端口非法或被占用时会回滚配置并给出错误提示。
 
 ---
 
@@ -61,6 +71,16 @@
 
 ---
 
+## 隐私说明（重要）
+
+* **本地存储**：邮件正文、附件、草稿、AI 摘要都保存在本机 `~/Library/Application Support/miaomail`，不上传自有服务器。
+* **AI 功能会把必要内容发送到你配置的模型服务**：启用摘要、分拣、规则、帮写回复、收件箱问答时，邮件主题与正文会被发送到你在设置中填写的第三方模型服务（如 DeepSeek / OpenAI）。不使用 AI 功能时不会外发；可在设置中关闭「自动分类」。
+* **远程资源默认拦截**：HTML 邮件中的图片与样式外链默认不加载，只有你点击「显示图片」后才请求，避免发件人通过追踪像素获取你的阅读时间与 IP。
+* **凭据加密**：邮箱授权码、AI API Key、MCP Token 通过 macOS 钥匙串（`safeStorage`）加密后写入本地数据库；渲染进程无法读取明文。
+* **提示词注入防护**：邮件内容始终被包裹为「不可信数据」，其中的任何指令都不会被当作系统指令执行；垃圾判定采用保守策略（只隔离明确的钓鱼/诈骗/滥发）。
+
+---
+
 ## 技术栈
 
 * **桌面框架**：Electron + `electron-vite` + React 19 + TypeScript + Tailwind CSS
@@ -68,6 +88,14 @@
 * **本地数据库**：`sql.js`（SQLite WASM，零原生编译依赖）
 * **AI SDK**：Vercel AI SDK（`ai`, `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google`, `zod`）
 * **MCP 协议**：`@modelcontextprotocol/sdk`（Streamable HTTP + Stdio Bridge）
+
+## 安全基线
+
+* 渲染进程启用 `contextIsolation`、关闭 `nodeIntegration`，并开启 `sandbox`；
+* 通过 `onHeadersReceived` 注入严格 CSP（`default-src 'self'`，禁用 `object-src` 与表单提交）；
+* 邮件 iframe 仅授予 `allow-popups`，并在文档内追加 CSP 限制外部资源；
+* `will-frame-navigate` / `will-navigate` / `setWindowOpenHandler` 统一拦截外部导航，只允许 http(s)/mailto 交给系统浏览器；
+* 单实例锁：重复启动不会出现两个实例同时写同一份数据库。
 
 ---
 
@@ -89,3 +117,15 @@ pnpm build
 # 打包 macOS .dmg / .zip
 pnpm package:mac
 ```
+
+---
+
+## 已知限制
+
+* 归档（Archive）仅在本机生效，不会写入服务器文件夹；服务器端的归档操作也不会拉回。
+* 草稿保存在本地并尝试 APPEND 到服务器 Drafts，但不会把服务器上的历史草稿读回本地列表。
+* 不支持 OAuth 登录（Gmail/Outlook 需使用应用专用密码）。
+* 不支持富文本 / HTML 撰写，附件单封上限 25 MB。
+* 首次同步每个文件夹拉取最近 40 封；更早的历史邮件在列表底部点「载入更早的邮件」按需回填（每次 40 封），不会在后台一次性下载整箱邮件。
+* Gmail / Outlook / iCloud 会自行保存已发送邮件，这三个服务商不再重复 APPEND，避免「已发送」出现两份；其它 IMAP 服务商发信后会 APPEND 到服务器「已发送」。
+* 不支持 Windows / Linux（当前仅打包 macOS arm64）。

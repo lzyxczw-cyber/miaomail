@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, ShareMenu } from 'electron'
@@ -19,6 +19,21 @@ async function executable(name: string, extras: string[] = []) {
     try { await access(file, constants.X_OK); return file } catch { /* try the next location */ }
   }
   throw new Error(`未找到 ${name}，请先安装后重试`)
+}
+
+/** 轮换 Token 后清理旧的连接文件，避免旧凭据长期残留 */
+export async function cleanupConnectionFiles(keepToken: string) {
+  try {
+    const dir = path.join(app.getPath('userData'), 'mcp-connections')
+    const keep = createHash('sha256').update(keepToken).digest('hex').slice(0, 16) + '.json'
+    const entries = await readdir(dir).catch(() => [] as string[])
+    for (const entry of entries) {
+      if (entry === keep) continue
+      await unlink(path.join(dir, entry)).catch(() => {})
+    }
+  } catch {
+    // 清理失败不影响主流程
+  }
 }
 
 export async function configureAgent(status: McpStatus, target: AgentTarget, action: SetupAction, window: BrowserWindow | null) {
