@@ -90,8 +90,8 @@ export class MailService {
       return { ok: false, error: '请输入邮箱密码或授权码' }
     }
 
-    if (input.id) {
-      // 只允许用已保存账号自己的服务器配置来验证，防止渲染进程把授权码发往任意主机
+    if (input.id && !input.password) {
+      // 仅在复用已保存密码时校验服务器地址未改，防止渲染进程把已存授权码发往任意主机
       const stored = this.db.getAccountWithPassword(input.id)
       if (!stored) return { ok: false, error: '账号不存在' }
       const sameHost =
@@ -292,27 +292,32 @@ export class MailService {
               continue
             }
 
-            const ranges: string[] = []
+            const ranges: Array<{ range: string; useUid: boolean }> = []
             if (prepared.uidValidityChanged || prepared.hasNegativeUids) {
               // UIDVALIDITY 变更：重新对齐最近一段邮件（按 Message-ID 回绑，不丢本地标注）
               const start = Math.max(1, total - maxFetch + 1)
-              ranges.push(`${start}:${total}`)
+              ranges.push({ range: `${start}:${total}`, useUid: false })
             } else {
               if (prepared.highestUid > 0) {
-                ranges.push(`${prepared.highestUid + 1}:*`)
+                ranges.push({ range: `${prepared.highestUid + 1}:*`, useUid: true })
               }
               // 第一次同步某个文件夹时取最近一段；更早的历史由用户点击「载入更早的邮件」按需回填
               const knownLowest = this.db.getLowestUid(accountId, target.appFolder)
               if (knownLowest === 0) {
                 const start = Math.max(1, total - maxFetch + 1)
-                ranges.push(`${start}:${total}`)
+                ranges.push({ range: `${start}:${total}`, useUid: false })
               }
             }
 
             const seenUids = new Set<number>()
-            for (const range of ranges) {
-              for await (const msg of client.fetch(range, { uid: true, flags: true, source: true, internalDate: true })) {
+            for (const item of ranges) {
+              for await (const msg of client.fetch(
+                item.range,
+                { uid: true, flags: true, source: true, internalDate: true },
+                item.useUid ? { uid: true } : undefined
+              )) {
                 if (!msg || !msg.uid || seenUids.has(msg.uid)) continue
+                if (item.useUid && msg.uid <= prepared.highestUid) continue
                 seenUids.add(msg.uid)
                 const flags = msg.flags || new Set<string>()
                 const parsed = await this.parseAndStore(
@@ -348,7 +353,7 @@ export class MailService {
               backfillTop: nextBackfillTop >= 1 && prepared.uidValidityChanged === false ? nextBackfillTop : nextBackfillTop,
               lastSyncAt: new Date().toISOString()
             })
-            if (prepared.hasNegativeUids) {
+            if (prepared.uidValidityChanged) {
               this.db.purgeOrphanNegativeUids(accountId, target.appFolder)
             }
           } finally {
@@ -403,7 +408,11 @@ export class MailService {
           return { fetched: 0, hasMore: false }
         }
         const start = Math.max(1, upper - pageSize + 1)
-        for await (const msg of client.fetch(`${start}:${upper}`, { uid: true, flags: true, source: true, internalDate: true })) {
+        for await (const msg of client.fetch(
+          `${start}:${upper}`,
+          { uid: true, flags: true, source: true, internalDate: true },
+          { uid: true }
+        )) {
           if (!msg?.uid) continue
           const flags = msg.flags || new Set<string>()
           const parsed = await this.parseAndStore(
@@ -511,9 +520,6 @@ export class MailService {
                 } else {
                   await client.messageFlagsRemove(String(item.uid), ['\\Flagged'], { uid: true })
                 }
-                if (item.isDeleted && path !== 'Trash' && folderPaths.Trash) {
-                  await client.messageDelete(String(item.uid), { uid: true })
-                }
                 this.db.clearFlagsDirty(item.id)
                 pushed++
               } catch (err) {
@@ -537,20 +543,86 @@ export class MailService {
     return { pushed, failed }
   }
 
+  /** 将指定邮件在 IMAP 服务器上移动到回收站 */
+  async moveEmailToTrash(accountId: string, fromFolder: string, uid: number): Promise<void> {
+    if (!uid || uid <= 0 || fromFolder === 'Trash') return
+    const account = this.db.getAccountWithPassword(accountId)
+    if (!account || account.imapHost === 'imap.demo.local') return
+    const client = this.createClient(account, account.password)
+    await client.connect()
+    try {
+      const mailboxes = await client.list()
+      const folderPaths = this.resolveFolderPaths(mailboxes)
+      const sourcePath = (folderPaths as Record<string, string | undefined>)[fromFolder]
+      const trashPath = folderPaths.Trash
+      if (!sourcePath || !trashPath || sourcePath === trashPath) return
+      const lock = await client.getMailboxLock(sourcePath)
+      try {
+        await client.messageMove(String(uid), trashPath, { uid: true })
+      } finally {
+        lock.release()
+      }
+    } finally {
+      await client.logout().catch(() => {})
+    }
+  }
+
+  /** 将回收站中的邮件在 IMAP 服务器上移回收件箱 */
+  async moveEmailToInbox(accountId: string, uid: number): Promise<void> {
+    if (!uid || uid <= 0) return
+    const account = this.db.getAccountWithPassword(accountId)
+    if (!account || account.imapHost === 'imap.demo.local') return
+    const client = this.createClient(account, account.password)
+    await client.connect()
+    try {
+      const mailboxes = await client.list()
+      const folderPaths = this.resolveFolderPaths(mailboxes)
+      const trashPath = folderPaths.Trash
+      const inboxPath = folderPaths.INBOX || 'INBOX'
+      if (!trashPath || trashPath === inboxPath) return
+      const lock = await client.getMailboxLock(trashPath)
+      try {
+        await client.messageMove(String(uid), inboxPath, { uid: true })
+      } finally {
+        lock.release()
+      }
+    } finally {
+      await client.logout().catch(() => {})
+    }
+  }
+
   async sendEmail(input: SendEmailInput, actor: 'user' | 'ai' | 'mcp' = 'user'): Promise<{ messageId: string }> {
     const account = this.db.getAccountWithPassword(input.accountId)
     if (!account) {
       throw new Error('找不到发件账号')
     }
 
-    const attachments = (input.attachments || []).map((attachment) => readAttachmentForSend(attachment))
+    let resolvedInReplyTo = input.inReplyTo
+    let resolvedReferences = input.references
+    if (!resolvedInReplyTo && input.draftId) {
+      const draft = this.db.getDraft(input.draftId)
+      if (draft?.inReplyToEmailId) {
+        const origin = this.db.getEmailById(draft.inReplyToEmailId)
+        if (origin?.messageId) {
+          resolvedInReplyTo = origin.messageId
+          resolvedReferences = resolvedReferences || origin.messageId
+        }
+      }
+    }
+    const normalizedInput: SendEmailInput = {
+      ...input,
+      inReplyTo: resolvedInReplyTo,
+      references: resolvedReferences || resolvedInReplyTo
+    }
+
+    const attachments = (normalizedInput.attachments || []).map((attachment) => readAttachmentForSend(attachment))
 
     if (account.smtpHost === 'smtp.demo.local') {
       const fakeId = `<demo-sent-${randomUUID()}@miaomail.local>`
-      this.saveSentCopy(account, input, fakeId)
-      if (input.draftId) this.db.deleteDraft(input.draftId)
-      removeStagedAttachments(input.attachments || [])
-      this.db.logAction(actor, 'send_email', fakeId, `Demo send to ${input.to}`)
+      this.saveSentCopy(account, normalizedInput, fakeId)
+      if (normalizedInput.draftId) this.db.deleteDraft(normalizedInput.draftId)
+      removeStagedAttachments(normalizedInput.attachments || [])
+      this.db.logAction(actor, 'send_email', fakeId, `Demo send to ${normalizedInput.to}`)
       return { messageId: fakeId }
     }
 
@@ -569,23 +641,23 @@ export class MailService {
     const from = account.name ? `"${account.name}" <${account.email}>` : account.email
     const info = await transporter.sendMail({
       from,
-      to: input.to,
-      cc: input.cc || undefined,
-      bcc: input.bcc || undefined,
-      subject: input.subject,
-      text: input.text,
-      html: input.html || undefined,
-      inReplyTo: input.inReplyTo || undefined,
-      references: input.references || input.inReplyTo || undefined,
+      to: normalizedInput.to,
+      cc: normalizedInput.cc || undefined,
+      bcc: normalizedInput.bcc || undefined,
+      subject: normalizedInput.subject,
+      text: normalizedInput.text,
+      html: normalizedInput.html || undefined,
+      inReplyTo: normalizedInput.inReplyTo || undefined,
+      references: normalizedInput.references || normalizedInput.inReplyTo || undefined,
       attachments: attachments.length > 0 ? attachments : undefined
     })
 
     const messageId = info.messageId || `<sent-${Date.now()}@${account.smtpHost}>`
-    this.saveSentCopy(account, input, messageId)
-    if (input.draftId) this.db.deleteDraft(input.draftId)
-    removeStagedAttachments(input.attachments || [])
-    await this.appendToSent(account, input, attachments, messageId)
-    this.db.logAction(actor, 'send_email', messageId, `Sent to ${input.to}: ${input.subject}`)
+    this.saveSentCopy(account, normalizedInput, messageId)
+    if (normalizedInput.draftId) this.db.deleteDraft(normalizedInput.draftId)
+    removeStagedAttachments(normalizedInput.attachments || [])
+    await this.appendToSent(account, normalizedInput, attachments, messageId)
+    this.db.logAction(actor, 'send_email', messageId, `Sent to ${normalizedInput.to}: ${normalizedInput.subject}`)
     return { messageId }
   }
 
@@ -654,6 +726,17 @@ export class MailService {
     if (!account || account.imapHost === 'imap.demo.local') return
 
     try {
+      const draftAttachments = (draft.attachments || []).flatMap((item) => {
+        const staged = item as EmailAttachment & { path?: string }
+        if (!staged.path) return []
+        try {
+          return [readAttachmentForSend({ ...item, path: staged.path })]
+        } catch (err) {
+          console.warn('[mail] 跳过无效草稿附件', item.filename, err instanceof Error ? err.message : err)
+          return []
+        }
+      })
+
       const raw = await nodemailer
         .createTransport({ streamTransport: true, buffer: true })
         .sendMail({
@@ -663,12 +746,7 @@ export class MailService {
           bcc: draft.bccAddresses || undefined,
           subject: draft.subject || '(无主题)',
           text: draft.body,
-          attachments: (draft.attachments || []).map((item) => {
-            const staged = item as EmailAttachment & { path?: string }
-            return staged.path
-              ? { filename: item.filename, path: staged.path }
-              : { filename: item.filename, content: Buffer.from('') }
-          })
+          attachments: draftAttachments.length > 0 ? draftAttachments : undefined
         })
       const buffer: Buffer = Buffer.isBuffer(raw.message) ? raw.message : Buffer.from(String(raw.message))
 
@@ -732,7 +810,12 @@ export class MailService {
       isArchived: false,
       isDeleted: false,
       hasAttachments: (input.attachments || []).length > 0,
-      attachments: [],
+      attachments: (input.attachments || []).map((att) => ({
+        id: att.id || att.filename,
+        filename: att.filename,
+        contentType: att.contentType,
+        size: att.size
+      })),
       aiCategory: null,
       aiPriority: null,
       aiSummary: null,

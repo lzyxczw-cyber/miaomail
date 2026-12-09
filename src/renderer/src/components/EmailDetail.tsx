@@ -65,7 +65,7 @@ function buildHtmlDocument(rawHtml: string, allowRemoteImages: boolean): string 
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="${csp}" />
-<base target="_blank" />
+<meta name="referrer" content="no-referrer" />
 <style>
   body {
     margin: 0;

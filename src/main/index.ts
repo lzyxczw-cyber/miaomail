@@ -16,15 +16,15 @@ let shuttingDown = false
 const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
   app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
 }
-
-app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-  }
-})
 
 function createMenu(): void {
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -114,10 +114,10 @@ function isInternalUrl(rawUrl: string): boolean {
 
 function applyContentSecurityPolicy(): void {
   const devUrl = process.env.ELECTRON_RENDERER_URL
-  const scriptExtra = devUrl ? `'unsafe-inline' ${devUrl}` : "'unsafe-inline'"
+  const scriptSrc = devUrl ? `script-src 'self' 'unsafe-inline' ${devUrl}` : "script-src 'self'"
   const policy = [
     "default-src 'self'",
-    `script-src 'self' ${scriptExtra}`,
+    scriptSrc,
     "style-src 'self' 'unsafe-inline'",
     // 邮件正文图片由 iframe 自己的 CSP（meta）控制，顶层放开 http(s) 才能让“显示图片”生效
     "img-src 'self' data: blob: https: http:",
@@ -207,113 +207,115 @@ function createWindow(): BrowserWindow {
   return win
 }
 
-// 主进程未捕获异常时先落盘，尽量不丢用户操作
-process.on('uncaughtException', (err) => {
-  console.error('[main] uncaught exception', err)
-  try {
-    dbService?.flush()
-  } catch {
-    // ignore
-  }
-})
-
-process.on('unhandledRejection', (err) => {
-  console.error('[main] unhandled rejection', err)
-})
-
-app.whenReady().then(async () => {
-  app.setName('喵邮')
-  const iconPath = resolveAppIconPath()
-  if (process.platform === 'darwin') {
-    if (iconPath) {
-      const dockIcon = nativeImage.createFromPath(iconPath)
-      if (!dockIcon.isEmpty()) {
-        app.dock?.setIcon(dockIcon)
-      }
-    }
-    app.setAboutPanelOptions({
-      applicationName: '喵邮',
-      applicationVersion: app.getVersion(),
-      version: '',
-      credits: '本地优先的 macOS AI 邮箱客户端',
-      ...(iconPath ? { iconPath } : {})
-    })
-  }
-  createMenu()
-  applyContentSecurityPolicy()
-
-  dbService = new DatabaseService()
-  await dbService.init()
-
-  const mailService = new MailService(dbService)
-  const aiService = new AiService(dbService)
-  mcpService = new LocalMcpService(dbService, mailService, (log) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('mcp:activity', log)
-    }
-  })
-
-  registerIpcHandlers(dbService, mailService, aiService, mcpService)
-
-  try {
-    await mcpService.start()
-  } catch (err) {
-    console.warn('[mcp] failed to auto-start MCP server:', err)
-  }
-
-  mainWindow = createWindow()
-
-  const checkReport = (): void => {
-    const report = dbService?.takeDueReport()
-    if (report && Notification.isSupported()) {
-      new Notification({
-        title: '喵邮每日简报',
-        body: `近 24 小时收到 ${report.received} 封，重要 ${report.important} 封，当前待回复 ${report.pending} 封。`
-      }).show()
-    }
-  }
-  checkReport()
-  const timer = setInterval(checkReport, 30_000)
-  powerMonitor.on('resume', checkReport)
-
-  app.once('before-quit', () => {
-    clearInterval(timer)
-    powerMonitor.off('resume', checkReport)
-  })
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow()
-    }
-  })
-})
-
-// 退出前同步落盘；MCP 服务的关闭不阻塞退出流程，避免用户点退出后应用卡住
-app.on('before-quit', () => {
-  if (shuttingDown) return
-  shuttingDown = true
-  try {
-    dbService?.flush()
-  } catch {
-    // ignore
-  }
-  void mcpService?.stop().catch(() => {})
-})
-
-// 异常退出前尽可能落盘
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => {
+if (gotTheLock) {
+  // 主进程未捕获异常时先落盘，尽量不丢用户操作
+  process.on('uncaughtException', (err) => {
+    console.error('[main] uncaught exception', err)
     try {
       dbService?.flush()
     } catch {
       // ignore
     }
-    process.exit(0)
+  })
+
+  process.on('unhandledRejection', (err) => {
+    console.error('[main] unhandled rejection', err)
+  })
+
+  app.whenReady().then(async () => {
+    app.setName('喵邮')
+    const iconPath = resolveAppIconPath()
+    if (process.platform === 'darwin') {
+      if (iconPath) {
+        const dockIcon = nativeImage.createFromPath(iconPath)
+        if (!dockIcon.isEmpty()) {
+          app.dock?.setIcon(dockIcon)
+        }
+      }
+      app.setAboutPanelOptions({
+        applicationName: '喵邮',
+        applicationVersion: app.getVersion(),
+        version: '',
+        credits: '本地优先的 macOS AI 邮箱客户端',
+        ...(iconPath ? { iconPath } : {})
+      })
+    }
+    createMenu()
+    applyContentSecurityPolicy()
+
+    dbService = new DatabaseService()
+    await dbService.init()
+
+    const mailService = new MailService(dbService)
+    const aiService = new AiService(dbService)
+    mcpService = new LocalMcpService(dbService, mailService, (log) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('mcp:activity', log)
+      }
+    })
+
+    registerIpcHandlers(dbService, mailService, aiService, mcpService)
+
+    try {
+      await mcpService.start()
+    } catch (err) {
+      console.warn('[mcp] failed to auto-start MCP server:', err)
+    }
+
+    mainWindow = createWindow()
+
+    const checkReport = (): void => {
+      const report = dbService?.takeDueReport()
+      if (report && Notification.isSupported()) {
+        new Notification({
+          title: '喵邮每日简报',
+          body: `近 24 小时收到 ${report.received} 封，重要 ${report.important} 封，当前待回复 ${report.pending} 封。`
+        }).show()
+      }
+    }
+    checkReport()
+    const timer = setInterval(checkReport, 30_000)
+    powerMonitor.on('resume', checkReport)
+
+    app.once('before-quit', () => {
+      clearInterval(timer)
+      powerMonitor.off('resume', checkReport)
+    })
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        mainWindow = createWindow()
+      }
+    })
+  })
+
+  // 退出前同步落盘；MCP 服务的关闭不阻塞退出流程，避免用户点退出后应用卡住
+  app.on('before-quit', () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    try {
+      dbService?.flush()
+    } catch {
+      // ignore
+    }
+    void mcpService?.stop().catch(() => {})
+  })
+
+  // 异常退出前尽可能落盘
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => {
+      try {
+        dbService?.flush()
+      } catch {
+        // ignore
+      }
+      process.exit(0)
+    })
+  }
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
   })
 }
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
-})

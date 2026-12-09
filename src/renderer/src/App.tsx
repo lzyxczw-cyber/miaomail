@@ -73,6 +73,7 @@ export default function App() {
   const [composeState, setComposeState] = useState<{
     open: boolean
     replyTo?: EmailMessage | null
+    replyAll?: boolean
     forwardOf?: EmailMessage | null
     draft?: Draft | null
     autoAi?: boolean
@@ -85,6 +86,8 @@ export default function App() {
   const [showChat, setShowChat] = useState(false)
 
   const requestSeq = useRef(0)
+  const selectedEmailIdRef = useRef<string | null>(null)
+  selectedEmailIdRef.current = selectedEmailId
   const toastTimer = useRef<number | null>(null)
 
   const notify = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
@@ -260,14 +263,15 @@ export default function App() {
 
   const handleSelectEmail = useCallback(
     async (email: EmailSummary) => {
+      selectedEmailIdRef.current = email.id
       setSelectedEmailId(email.id)
       try {
         const full = await window.mailAgent.emails.get(email.id)
-        if (!full) return
+        if (!full || selectedEmailIdRef.current !== email.id) return
         setSelectedEmail(full)
         if (!full.isRead) {
           const updated = await window.mailAgent.emails.updateFlags(full.id, { isRead: true })
-          if (updated) setSelectedEmail(updated)
+          if (updated && selectedEmailIdRef.current === email.id) setSelectedEmail(updated)
           void refreshData()
         }
       } catch (err) {
@@ -580,10 +584,10 @@ export default function App() {
           }
         }}
         onTriageOne={handleTriageOne}
-        onReply={(email) => setComposeState({ open: true, replyTo: email, autoAi: false })}
-        onReplyAll={(email) => setComposeState({ open: true, replyTo: email, autoAi: false })}
+        onReply={(email) => setComposeState({ open: true, replyTo: email, replyAll: false, autoAi: false })}
+        onReplyAll={(email) => setComposeState({ open: true, replyTo: email, replyAll: true, autoAi: false })}
         onForward={(email) => setComposeState({ open: true, forwardOf: email })}
-        onReplyAi={(email) => setComposeState({ open: true, replyTo: email, autoAi: true })}
+        onReplyAi={(email) => setComposeState({ open: true, replyTo: email, replyAll: false, autoAi: true })}
       />
 
       {accountModal.open && (
@@ -603,6 +607,7 @@ export default function App() {
         <ComposeModal
           accounts={accounts}
           replyToEmail={composeState.replyTo}
+          replyAll={composeState.replyAll}
           forwardOf={composeState.forwardOf}
           initialDraft={composeState.draft}
           autoGenerateAi={composeState.autoAi}
