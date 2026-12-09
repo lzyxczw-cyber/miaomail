@@ -20,3 +20,14 @@ mac:
     - zip
   hardenedRuntime: false
   gatekeeperAssess: false
+  # 本地自用构建使用 ad-hoc 签名：未公证的 Developer ID 签名会被 macOS 的
+  # LaunchServices 直接拒绝启动（spctl: Unnotarized Developer ID）；
+  # 如果要对外分发，请改为正式签名 + notarize，并删除下面这行。
+  identity: null
+# 关闭 asar 完整性校验的 Electron fuse：
+# 当前 electron-builder 26 + Electron 36 组合在本地打包时写入 Info.plist 的
+# ElectronAsarIntegrity 与实际 app.asar 的 SHA256 不一致（实测 9488… vs 715f…），
+# 一旦开启该校验（或改用手工重签名/公证流程）应用会直接加载失败。
+# 对外分发时建议升级工具链后重新开启，并配合正式签名 + notarize。
+electronFuses:
+  enableEmbeddedAsarIntegrityValidation: false

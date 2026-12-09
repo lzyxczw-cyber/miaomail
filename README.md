@@ -71,6 +71,22 @@
 
 ---
 
+## 本机安装（开发者自用）
+
+```bash
+pnpm install
+pnpm package:mac          # 产物在 dist/：喵邮-<version>-arm64.dmg / .zip
+cp -R dist/mac-arm64/喵邮.app /Applications/   # 或直接双击 dmg 拖入「应用程序」
+```
+
+* 本项目默认使用 **ad-hoc 签名**（`identity: null`），因为未公证的 Developer ID 签名会被
+  macOS 的 LaunchServices 判定为 `Unnotarized Developer ID` 并拒绝启动。若要对外分发，
+  请改为正式签名 + `notarize`，并删除 `electron-builder.yml` 中的 `identity: null`。
+* 首次启动会弹出系统钥匙串授权（"喵邮" 想要使用钥匙串中的 "miaomail Safe Storage"），
+  点「始终允许」并输入登录密码即可，只需授权一次。
+* 数据目录固定为 `~/Library/Application Support/miaomail`，与开发模式共用；升级时不会丢数据，
+  启动会自动做数据库迁移并生成 `miaomail.db.bak` 备份。
+
 ## 隐私说明（重要）
 
 * **本地存储**：邮件正文、附件、草稿、AI 摘要都保存在本机 `~/Library/Application Support/miaomail`，不上传自有服务器。
