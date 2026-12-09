@@ -217,8 +217,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   )
 
   const insertLink = useCallback(() => {
-    const url = window.prompt('请输入链接地址（例如 https://example.com）', 'https://')
-    if (!url) return
+    const raw = window.prompt('请输入链接地址（例如 https://example.com）', 'https://')
+    const url = raw?.trim() || ''
+    if (!url || url === 'https://') return
     const href = /^(https?:|mailto:)/i.test(url) ? url : 'https://' + url
     exec('createLink', href)
   }, [exec])
@@ -560,7 +561,11 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       {mode === 'html' ? (
         <textarea
           value={htmlDraft}
-          onChange={(event) => setHtmlDraft(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value
+            setHtmlDraft(next)
+            emit(next)
+          }}
           spellCheck={false}
           className="flex-1 w-full p-3 bg-[var(--bg-secondary)]/40 font-mono text-[12px] leading-relaxed resize-none focus:outline-none"
           style={{ minHeight }}

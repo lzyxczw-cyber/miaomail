@@ -8,7 +8,6 @@ import { z } from 'zod'
 import type { AiCategory, McpActivityLog, McpConfig, McpStatus } from '@shared/types'
 import type { DatabaseService } from './db'
 import type { MailService } from './mail'
-import { toLikePattern } from './text'
 
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_LOG_ENTRIES = 200

@@ -120,7 +120,8 @@ export class AiService {
     }
 
     const isLocalOllama =
-      config.provider === 'openai-compatible' && /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\/|\/|$)/i.test(config.baseUrl || '')
+      config.provider === 'openai-compatible' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test((config.baseUrl || '').trim())
 
     if (!config.apiKey && !isLocalOllama) {
       throw new Error('请先在设置中填写 AI API Key')
@@ -213,18 +214,25 @@ export class AiService {
   async testConnection(override?: Partial<AiConfig>): Promise<{ ok: boolean; reply?: string; error?: string }> {
     try {
       const stored = this.db.getAiConfig(true)
-      const config: AiConfig = {
-        ...stored,
-        ...override,
-        apiKey: override?.apiKey ? override.apiKey : stored.apiKey
-      }
-      if (!override?.apiKey) {
+      const nextProvider = override?.provider ?? stored.provider
+      const nextBaseUrl = override?.baseUrl ?? stored.baseUrl
+      const isLocalTarget =
+        nextProvider === 'openai-compatible' &&
+        /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test((nextBaseUrl || '').trim())
+      const explicitKey = override?.apiKey?.trim() || ''
+      if (!explicitKey && !isLocalTarget) {
         // 复用已保存 Key 时必须确认服务地址没被改到别处，避免密钥被发往第三方
-        const sameBase = (config.baseUrl || '') === (stored.baseUrl || '')
-        const sameProvider = config.provider === stored.provider
+        const normalize = (url: string) => url.trim().replace(/\/+$/, '')
+        const sameBase = normalize(nextBaseUrl || '') === normalize(stored.baseUrl || '')
+        const sameProvider = nextProvider === stored.provider
         if (!sameBase || !sameProvider) {
           return { ok: false, error: '已更换服务商或服务地址，请重新填写 API Key 后再测试' }
         }
+      }
+      const config: AiConfig = {
+        ...stored,
+        ...override,
+        apiKey: explicitKey || (isLocalTarget ? '' : stored.apiKey)
       }
       const model = this.buildModel(config, true)
       const result = await runWithTimeout(

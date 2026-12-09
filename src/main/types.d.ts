@@ -61,6 +61,7 @@ declare module 'imapflow' {
     messageFlagsAdd(range: string, flags: string[], options?: { uid?: boolean }): Promise<boolean>
     messageFlagsRemove(range: string, flags: string[], options?: { uid?: boolean }): Promise<boolean>
     messageDelete(range: string, options?: { uid?: boolean }): Promise<boolean>
+    messageMove(range: string, destination: string, options?: { uid?: boolean }): Promise<unknown>
     append(
       path: string,
       content: string | Buffer,

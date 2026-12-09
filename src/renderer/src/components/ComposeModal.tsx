@@ -8,6 +8,7 @@ import { RichTextEditor } from './RichTextEditor'
 interface ComposeModalProps {
   accounts: Account[]
   replyToEmail?: EmailMessage | null
+  replyAll?: boolean
   forwardOf?: EmailMessage | null
   initialDraft?: Draft | null
   autoGenerateAi?: boolean
@@ -45,7 +46,7 @@ function toStaged(attachments: Array<EmailAttachment & { path?: string }>): Pick
     }))
 }
 
-/** 引用原文：把原始邮件（HTML 或纯文本）包进 blockquote */
+/** 引用原文：把原始邮件（HTML 或纯文本）包进 blockquote（剥离 style 与 img，避免顶层编辑区触发追踪像素） */
 function buildQuoteBlock(email: EmailMessage, label = '原始邮件'): string {
   const header = `<p style="margin:0 0 6px;font-size:12px;color:#666"><strong>${escapeHtml(
     label
@@ -54,16 +55,31 @@ function buildQuoteBlock(email: EmailMessage, label = '原始邮件'): string {
   )}&gt;<br>时间：${escapeHtml(new Date(email.date).toLocaleString('zh-CN'))}<br>主题：${escapeHtml(email.subject)}</p>`
   const rawBody = email.htmlBody
     ? DOMPurify.sanitize(email.htmlBody, {
-        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'link', 'meta'],
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'link', 'meta', 'style', 'img'],
         FORBID_ATTR: ['onerror', 'onload', 'onclick']
       })
     : plainTextToHtml(email.textBody || email.snippet || '')
   return `<p><br></p><blockquote style="margin:0;padding:2px 0 2px 12px;border-left:2px solid #d6d6d6;color:#444">${header}<div>${rawBody}</div></blockquote><p><br></p>`
 }
 
+function isValidEmailToken(token: string): boolean {
+  const angle = token.match(/<([^<>]+)>$/)
+  const addr = (angle ? angle[1] : token).trim()
+  return /^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(addr)
+}
+
+function findInvalidRecipients(raw: string): string[] {
+  return raw
+    .split(/[,;]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .filter((item) => !isValidEmailToken(item))
+}
+
 export const ComposeModal: React.FC<ComposeModalProps> = ({
   accounts,
   replyToEmail,
+  replyAll = false,
   forwardOf,
   initialDraft,
   autoGenerateAi,
@@ -73,23 +89,30 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   notifyError
 }) => {
   const selfAddress = useMemo(() => {
-    const account = accounts.find((a) => a.id === (initialDraft?.accountId || defaultAccountId)) || accounts[0]
+    const account = accounts.find((a) => a.id === (initialDraft?.accountId || defaultAccountId || replyToEmail?.accountId)) || accounts[0]
     return account?.email?.toLowerCase() || ''
-  }, [accounts, defaultAccountId, initialDraft?.accountId])
+  }, [accounts, defaultAccountId, initialDraft?.accountId, replyToEmail?.accountId])
 
   const initialRecipients = useMemo(() => {
     if (initialDraft) return { to: initialDraft.toAddresses, cc: initialDraft.ccAddresses, bcc: initialDraft.bccAddresses }
     if (replyToEmail) {
+      if (!replyAll) {
+        return { to: replyToEmail.fromAddress || '', cc: '', bcc: '' }
+      }
       const others = [replyToEmail.toAddresses, replyToEmail.ccAddresses]
         .filter(Boolean)
         .join(', ')
         .split(',')
         .map((item) => item.trim())
-        .filter((item) => item && !item.toLowerCase().includes(selfAddress))
-      return { to: replyToEmail.fromAddress || '', cc: Array.from(new Set(others)).join(', '), bcc: '' }
+        .filter((item) => Boolean(item) && (!selfAddress || !item.toLowerCase().includes(selfAddress)))
+      return {
+        to: replyToEmail.fromAddress || '',
+        cc: Array.from(new Set(others)).join(', '),
+        bcc: ''
+      }
     }
     return { to: '', cc: '', bcc: '' }
-  }, [initialDraft, replyToEmail, selfAddress])
+  }, [initialDraft, replyAll, replyToEmail, selfAddress])
 
   const initialSubject = useMemo(() => {
     if (initialDraft) return initialDraft.subject
@@ -251,13 +274,19 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
       setError('请填写收件人')
       return
     }
-    const invalid = to
-      .split(/[,;]/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .filter((item) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(item))
-    if (invalid.length > 0) {
-      setError(`收件人地址格式不正确：${invalid.join(', ')}`)
+    const invalidTo = findInvalidRecipients(to)
+    if (invalidTo.length > 0) {
+      setError(`收件人地址格式不正确：${invalidTo.join(', ')}`)
+      return
+    }
+    const invalidCc = findInvalidRecipients(cc)
+    if (invalidCc.length > 0) {
+      setError(`抄送地址格式不正确：${invalidCc.join(', ')}`)
+      return
+    }
+    const invalidBcc = findInvalidRecipients(bcc)
+    if (invalidBcc.length > 0) {
+      setError(`密送地址格式不正确：${invalidBcc.join(', ')}`)
       return
     }
     setSending(true)

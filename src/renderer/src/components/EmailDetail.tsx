@@ -65,7 +65,7 @@ function buildHtmlDocument(rawHtml: string, allowRemoteImages: boolean): string 
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="${csp}" />
-<base target="_blank" />
+<meta name="referrer" content="no-referrer" />
 <style>
   body {
     margin: 0;
@@ -118,7 +118,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
 
   if (!email) {
     return (
-      <main className="flex-1 h-full flex flex-col items-center justify-center bg-[var(--bg)] text-[var(--label-secondary)]">
+      <main className="flex-1 h-full flex flex-col items-center justify-center bg-[var(--bg)] text-[var(--label-secondary)] relative">
         <div className="h-[46px] w-full app-drag absolute top-0 left-0 pointer-events-none" />
         <img src={appIcon} alt="喵邮" className="w-14 h-14 opacity-85 mb-3 drop-shadow-sm" draggable={false} />
         <p className="text-[13px]">选择一封邮件开始阅读</p>

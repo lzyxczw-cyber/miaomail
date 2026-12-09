@@ -15,7 +15,7 @@ import type { DatabaseService } from './services/db'
 import type { MailService } from './services/mail'
 import type { AiService } from './services/ai'
 import type { LocalMcpService } from './services/mcp'
-import { resolveAttachmentPath, stageOutgoingAttachment } from './services/attachments'
+import { removeStagedAttachments, resolveAttachmentPath, stageOutgoingAttachment } from './services/attachments'
 
 export function registerIpcHandlers(
   db: DatabaseService,
@@ -189,15 +189,22 @@ export function registerIpcHandlers(
     }
   )
   ipcMain.handle('emails:trash', (_e, id: string) => {
+    const before = db.getEmailById(id)
     const updated = db.trashEmail(id, 'user')
-    if (updated) scheduleFlagPush(updated.accountId)
+    if (before && before.uid > 0 && before.folder !== 'Trash') {
+      void mail
+        .moveEmailToTrash(before.accountId, before.folder, before.uid)
+        .catch((err) => console.warn('[ipc] 移动邮件到回收站失败', err instanceof Error ? err.message : err))
+    }
     return updated
   })
   ipcMain.handle('emails:restore', (_e, id: string) => {
+    const before = db.getEmailById(id)
     const updated = db.restoreEmail(id, 'user')
-    if (updated) {
-      db.updateEmailFlags(id, { isDeleted: false }, 'user', { markDirty: false })
-      scheduleFlagPush(updated.accountId)
+    if (before && before.uid > 0 && before.folder === 'Trash') {
+      void mail
+        .moveEmailToInbox(before.accountId, before.uid)
+        .catch((err) => console.warn('[ipc] 恢复邮件到收件箱失败', err instanceof Error ? err.message : err))
     }
     return updated
   })
@@ -245,15 +252,8 @@ export function registerIpcHandlers(
     shell.showItemInFolder(resolved)
     return { ok: true }
   })
-  ipcMain.handle('attachments:discard', (_e, attachments: Array<{ path: string }>) => {
-    for (const item of attachments || []) {
-      if (!item?.path) continue
-      try {
-        fs.rmSync(item.path, { force: true })
-      } catch {
-        // ignore
-      }
-    }
+  ipcMain.handle('attachments:discard', (_e, attachments: Array<{ filename: string; contentType: string; size: number; path: string }>) => {
+    removeStagedAttachments(attachments || [])
     return { ok: true }
   })
 
