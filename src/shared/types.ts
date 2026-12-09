@@ -77,6 +77,7 @@ export interface EmailMessage {
   date: string
   isRead: boolean
   isStarred: boolean
+  spamReason?: string | null
   isArchived: boolean
   hasAttachments: boolean
   attachments: EmailAttachment[]
@@ -90,7 +91,7 @@ export interface EmailMessage {
 
 export interface EmailListFilter {
   accountId?: string
-  folder?: 'inbox' | 'starred' | 'archive' | 'sent' | 'all'
+  folder?: 'inbox' | 'starred' | 'archive' | 'spam' | 'sent' | 'all'
   aiCategory?: AiCategory
   needsReply?: boolean
   unreadOnly?: boolean
@@ -183,6 +184,7 @@ export interface SendEmailInput {
 }
 
 export interface AiTriageResult {
+  spamReason: string | null
   category: AiCategory
   priority: AiPriority
   summary: string
@@ -198,6 +200,7 @@ export interface SyncResult {
 }
 
 export interface FolderCounts {
+  spam: number
   inbox: number
   unread: number
   starred: number
@@ -205,4 +208,20 @@ export interface FolderCounts {
   archive: number
   drafts: number
   categories: Record<string, number>
+}
+
+export interface MailReport {
+  from: string
+  through: string
+  received: number
+  important: number
+  pending: number
+  subjects: string[]
+}
+
+export interface ReportState {
+  enabled: boolean
+  time: string
+  nextDue: string
+  last: MailReport | null
 }

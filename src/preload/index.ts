@@ -11,11 +11,19 @@ import type {
   McpActivityLog,
   McpConfig,
   McpStatus,
+  ReportState,
+  MailReport,
   SendEmailInput,
   SyncResult
 } from '@shared/types'
 
 export const mailAgentApi = {
+  report: {
+    state: (): Promise<ReportState> => ipcRenderer.invoke('report:state'),
+    configure: (enabled: boolean, time: string): Promise<ReportState> =>
+      ipcRenderer.invoke('report:configure', enabled, time),
+    preview: (): Promise<MailReport> => ipcRenderer.invoke('report:preview')
+  },
   accounts: {
     list: (): Promise<Account[]> => ipcRenderer.invoke('accounts:list'),
     save: (input: AccountInput): Promise<Account> => ipcRenderer.invoke('accounts:save', input),
@@ -31,6 +39,7 @@ export const mailAgentApi = {
     syncAll: (): Promise<SyncResult[]> => ipcRenderer.invoke('mail:syncAll')
   },
   emails: {
+    restoreSpam: (id: string): Promise<void> => ipcRenderer.invoke('emails:restoreSpam', id),
     list: (filter?: EmailListFilter): Promise<EmailMessage[]> =>
       ipcRenderer.invoke('emails:list', filter),
     get: (id: string): Promise<EmailMessage | null> => ipcRenderer.invoke('emails:get', id),
@@ -57,6 +66,13 @@ export const mailAgentApi = {
     delete: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('drafts:delete', id)
   },
   ai: {
+    listModels: (input: Pick<AiConfig, 'provider' | 'baseUrl' | 'apiKey'>): Promise<string[]> =>
+      ipcRenderer.invoke('ai:listModels', input),
+    onProgress: (cb: (failed: number) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, failed: number) => cb(failed)
+      ipcRenderer.on('ai:progress', listener)
+      return () => { ipcRenderer.removeListener('ai:progress', listener) }
+    },
     getConfig: (): Promise<AiConfig> => ipcRenderer.invoke('ai:getConfig'),
     saveConfig: (input: Partial<AiConfig>): Promise<AiConfig> =>
       ipcRenderer.invoke('ai:saveConfig', input),
@@ -66,7 +82,7 @@ export const mailAgentApi = {
       ipcRenderer.invoke('ai:testConnection', override),
     triageEmail: (emailId: string): Promise<EmailMessage> =>
       ipcRenderer.invoke('ai:triageEmail', emailId),
-    triageBatch: (accountId?: string, limit?: number): Promise<number> =>
+    triageBatch: (accountId?: string, limit?: number): Promise<{ count: number; failed: number }> =>
       ipcRenderer.invoke('ai:triageBatch', accountId, limit),
     draftReply: (
       emailId: string,
@@ -95,6 +111,8 @@ export const mailAgentApi = {
     delete: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('rules:delete', id)
   },
   mcp: {
+    configureAgent: (target: 'codex' | 'cursor' | 'claude', action: 'install' | 'share' | 'copy'): Promise<void> =>
+      ipcRenderer.invoke('mcp:configureAgent', target, action),
     getStatus: (): Promise<McpStatus> => ipcRenderer.invoke('mcp:getStatus'),
     updateConfig: (input: Partial<McpConfig>): Promise<McpStatus> =>
       ipcRenderer.invoke('mcp:updateConfig', input),

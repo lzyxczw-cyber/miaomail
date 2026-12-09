@@ -19,7 +19,7 @@ declare module 'imapflow' {
   }
 
   export class ImapFlow {
-    mailbox: { exists: number } | boolean
+    mailbox: { exists: number; uidValidity: bigint } | boolean
     constructor(options: ImapFlowOptions)
     connect(): Promise<void>
     logout(): Promise<void>

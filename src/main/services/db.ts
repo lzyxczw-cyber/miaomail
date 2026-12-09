@@ -1,12 +1,14 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { app } from 'electron'
+import { app, safeStorage } from 'electron'
 import initSqlJs, { type Database, type SqlValue } from 'sql.js'
 import type {
   Account,
   AccountInput,
   ActionLog,
+  MailReport,
+  ReportState,
   AiCategory,
   AiConfig,
   AiPriority,
@@ -47,7 +49,24 @@ export class DatabaseService {
     }
 
     this.createSchema()
+    if (!this.queryAll('PRAGMA table_info(emails)').some(column => column.name === 'spam_reason')) {
+      // NULL is unflagged. An empty string records an explicit user restoration.
+      this.db.run('ALTER TABLE emails ADD COLUMN spam_reason TEXT')
+    }
     this.ensureDefaults()
+    const legacyAccounts = this.queryAll("SELECT id, password_enc FROM accounts WHERE password_enc LIKE 'plain:v1:%'")
+    const config = JSON.parse(this.getSettingRaw('ai_config')!)
+    if ((legacyAccounts.length || config.apiKey?.startsWith('plain:v1:')) && safeStorage.isEncryptionAvailable()) {
+      for (const row of legacyAccounts) {
+        this.runSql('UPDATE accounts SET password_enc = ? WHERE id = ?', [
+          encryptSecret(decryptSecret(String(row.password_enc))), row.id
+        ])
+      }
+      if (config.apiKey?.startsWith('plain:v1:')) {
+        config.apiKey = encryptSecret(decryptSecret(config.apiKey))
+        this.setSettingRaw('ai_config', JSON.stringify(config))
+      }
+    }
     this.flush()
   }
 
@@ -388,6 +407,7 @@ export class DatabaseService {
       date: String(row.date),
       isRead: Boolean(row.is_read),
       isStarred: Boolean(row.is_starred),
+      spamReason: row.spam_reason ? String(row.spam_reason) : null,
       isArchived: Boolean(row.is_archived),
       hasAttachments: Boolean(row.has_attachments),
       attachments,
@@ -400,9 +420,25 @@ export class DatabaseService {
     }
   }
 
+  prepareInbox(accountId: string, validity: string): boolean {
+    const key = 'uidvalidity:INBOX:' + accountId
+    if (this.getSettingRaw(key) !== validity) {
+      // Keep cached mail and annotations while detaching obsolete remote IDs.
+      this.runSql("UPDATE emails SET uid = -rowid WHERE account_id = ? AND folder = 'INBOX' AND uid > 0", [accountId])
+      this.setSettingRaw(key, validity)
+    }
+    return Boolean(this.queryOne("SELECT 1 FROM emails WHERE account_id = ? AND folder = 'INBOX' AND uid < 0 LIMIT 1", [accountId]))
+  }
+
+  rebindInboxMessage(accountId: string, messageId: string, uid: number): void {
+    this.runSql(`UPDATE emails SET uid = ? WHERE id = (
+      SELECT id FROM emails WHERE account_id = ? AND folder = 'INBOX'
+      AND message_id = ? AND uid < 0 ORDER BY rowid LIMIT 1)`, [uid, accountId, messageId])
+  }
+
   getHighestUid(accountId: string, folder = 'INBOX'): number {
     const row = this.queryOne(
-      'SELECT MAX(uid) as max_uid FROM emails WHERE account_id = ? AND folder = ?',
+      'SELECT MAX(uid) as max_uid FROM emails WHERE account_id = ? AND folder = ? AND uid > 0',
       [accountId, folder]
     )
     return row && row.max_uid !== null ? Number(row.max_uid) : 0
@@ -473,6 +509,7 @@ export class DatabaseService {
     }
 
     const folder = filter.folder || 'inbox'
+    where.push(folder === 'spam' ? "COALESCE(spam_reason, '') <> ''" : "COALESCE(spam_reason, '') = ''")
     if (folder === 'inbox') {
       where.push("folder = 'INBOX' AND is_archived = 0")
     } else if (folder === 'starred') {
@@ -567,6 +604,10 @@ export class DatabaseService {
     return this.getEmailById(id)
   }
 
+  restoreSpam(id: string): void {
+    this.runSql("UPDATE emails SET spam_reason = '', is_archived = 0 WHERE id = ? AND COALESCE(spam_reason, '') <> ''", [id])
+  }
+
   saveEmailTriage(id: string, triage: AiTriageResult): EmailMessage | null {
     this.runSql(
       `UPDATE emails SET
@@ -575,6 +616,7 @@ export class DatabaseService {
         ai_summary = ?,
         ai_action_items_json = ?,
         ai_needs_reply = ?,
+        spam_reason = CASE WHEN folder = 'INBOX' AND spam_reason IS NOT '' THEN ? ELSE spam_reason END,
         ai_processed_at = ?
       WHERE id = ?`,
       [
@@ -583,6 +625,7 @@ export class DatabaseService {
         triage.summary,
         JSON.stringify(triage.actionItems || []),
         triage.needsReply ? 1 : 0,
+        triage.spamReason,
         new Date().toISOString(),
         id
       ]
@@ -599,11 +642,12 @@ export class DatabaseService {
       return row ? Number(row.cnt || 0) : 0
     }
 
-    const inbox = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE folder = 'INBOX' AND is_archived = 0 ${accFilter}`)
-    const unread = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE folder = 'INBOX' AND is_archived = 0 AND is_read = 0 ${accFilter}`)
-    const starred = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE is_starred = 1 ${accFilter}`)
-    const needsReply = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE folder = 'INBOX' AND is_archived = 0 AND ai_needs_reply = 1 ${accFilter}`)
-    const archive = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE is_archived = 1 ${accFilter}`)
+    const spam = countQuery(`SELECT COUNT(*) AS cnt FROM emails WHERE COALESCE(spam_reason, '') <> '' ${accFilter}`)
+    const inbox = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 ${accFilter}`)
+    const unread = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND is_read = 0 ${accFilter}`)
+    const starred = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND is_starred = 1 ${accFilter}`)
+    const needsReply = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND ai_needs_reply = 1 ${accFilter}`)
+    const archive = countQuery(`SELECT COUNT(*) as cnt FROM emails WHERE COALESCE(spam_reason, '') = '' AND is_archived = 1 ${accFilter}`)
     const drafts = countQuery(
       accountId ? 'SELECT COUNT(*) as cnt FROM drafts WHERE account_id = ?' : 'SELECT COUNT(*) as cnt FROM drafts',
       params
@@ -611,7 +655,7 @@ export class DatabaseService {
 
     const catRows = this.queryAll(
       `SELECT ai_category, COUNT(*) as cnt FROM emails
-       WHERE folder = 'INBOX' AND is_archived = 0 AND ai_category IS NOT NULL ${accFilter}
+       WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND ai_category IS NOT NULL ${accFilter}
        GROUP BY ai_category`,
       params
     )
@@ -622,7 +666,7 @@ export class DatabaseService {
       }
     }
 
-    return { inbox, unread, starred, needsReply, archive, drafts, categories }
+    return { spam, inbox, unread, starred, needsReply, archive, drafts, categories }
   }
 
   // ---------- Drafts ----------
@@ -774,11 +818,10 @@ export class DatabaseService {
           autoTriageOnSync: true,
           maxEmailsPerSync: 15
         }
-    const decrypted = decryptSecret(parsed.apiKey || '')
     return {
       ...parsed,
-      apiKey: includeSecret ? decrypted : '',
-      hasApiKey: Boolean(decrypted)
+      apiKey: includeSecret ? decryptSecret(parsed.apiKey || '') : '',
+      hasApiKey: Boolean(parsed.apiKey)
     }
   }
 
@@ -802,6 +845,54 @@ export class DatabaseService {
     }
     this.setSettingRaw('ai_config', JSON.stringify(next))
     return this.getAiConfig(false)
+  }
+
+  private nextReportTime(time: string, now: Date): string {
+    const [hour, minute] = time.split(':').map(Number)
+    const next = new Date(now)
+    next.setHours(hour, minute, 0, 0)
+    if (next <= now) next.setDate(next.getDate() + 1)
+    return next.toISOString()
+  }
+
+  getReportState(now = new Date()): ReportState {
+    const raw = this.getSettingRaw('daily_report')
+    if (raw) return JSON.parse(raw)
+    const state = { enabled: true, time: '18:00', nextDue: this.nextReportTime('18:00', now), last: null }
+    this.setSettingRaw('daily_report', JSON.stringify(state))
+    return state
+  }
+
+  configureReport(enabled: boolean, time: string): ReportState {
+    if (typeof enabled !== 'boolean' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      throw new Error('请选择有效的汇报时间')
+    }
+    const state = { ...this.getReportState(), enabled, time, nextDue: this.nextReportTime(time, new Date()) }
+    this.setSettingRaw('daily_report', JSON.stringify(state))
+    return state
+  }
+
+  previewReport(now = new Date()): MailReport {
+    const from = new Date(now.getTime() - 24 * 3600000).toISOString()
+    const through = now.toISOString()
+    const row = this.queryOne(`SELECT COUNT(*) AS received,
+      COUNT(CASE WHEN ai_category = 'important' OR ai_priority = 'high' THEN 1 END) AS important
+      FROM emails WHERE COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND date > ? AND date <= ?`, [from, through])!
+    const pendingFilter = "COALESCE(spam_reason, '') = '' AND folder = 'INBOX' AND is_archived = 0 AND ai_needs_reply = 1"
+    const pending = Number(this.queryOne('SELECT COUNT(*) AS n FROM emails WHERE ' + pendingFilter)!.n)
+    const subjects = this.queryAll('SELECT subject FROM emails WHERE ' + pendingFilter +
+      ' ORDER BY date DESC, id LIMIT 5').map(r => String(r.subject))
+    return { from, through, received: Number(row.received), important: Number(row.important), pending, subjects }
+  }
+
+  takeDueReport(now = new Date()): MailReport | null {
+    const state = this.getReportState(now)
+    if (!state.enabled || now < new Date(state.nextDue)) return null
+    state.last = this.previewReport(now)
+    state.nextDue = this.nextReportTime(state.time, now)
+    this.setSettingRaw('daily_report', JSON.stringify(state))
+    this.flush()
+    return state.last
   }
 
   getMcpConfig(): McpConfig {
@@ -853,7 +944,7 @@ export class DatabaseService {
         smtpPort: 465,
         smtpSecure: true,
         username: 'demo@mailagent.local',
-        password: 'demo-password'
+        password: ''
       })
 
     const now = Date.now()

@@ -87,7 +87,7 @@ export class LocalMcpService {
       'Search locally synced emails by keyword, folder, category, or unread status.',
       {
         query: z.string().optional().describe('Keyword to search in subject, sender, summary, or body'),
-        folder: z.enum(['inbox', 'starred', 'archive', 'sent', 'all']).optional().default('inbox'),
+        folder: z.enum(['inbox', 'starred', 'archive', 'spam', 'sent', 'all']).optional().default('inbox'),
         category: z
           .enum(['important', 'work', 'personal', 'finance', 'notification', 'newsletter', 'other'])
           .optional(),

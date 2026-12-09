@@ -1,5 +1,5 @@
 import path from 'path'
-import { app, BrowserWindow, Menu, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, powerMonitor, shell } from 'electron'
 import { DatabaseService } from './services/db'
 import { MailService } from './services/mail'
 import { AiService } from './services/ai'
@@ -133,6 +133,22 @@ app.whenReady().then(async () => {
   }
 
   mainWindow = createWindow()
+  const checkReport = () => {
+    const report = dbService?.takeDueReport()
+    if (report && Notification.isSupported()) {
+      new Notification({
+        title: 'MailAgent 每日简报',
+        body: `近 24 小时收到 ${report.received} 封，重要 ${report.important} 封，当前待回复 ${report.pending} 封。`
+      }).show()
+    }
+  }
+  checkReport()
+  const timer = setInterval(checkReport, 30_000)
+  powerMonitor.on('resume', checkReport)
+  app.once('before-quit', () => {
+    clearInterval(timer)
+    powerMonitor.off('resume', checkReport)
+  })
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

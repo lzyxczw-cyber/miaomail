@@ -17,6 +17,7 @@ import { AI_CATEGORY_META } from '@shared/presets'
 interface EmailDetailProps {
   email: EmailMessage | null
   triagingId: string | null
+  onRestoreSpam: (email: EmailMessage) => void
   onToggleStar: (email: EmailMessage) => void
   onToggleArchive: (email: EmailMessage) => void
   onToggleRead: (email: EmailMessage) => void
@@ -27,6 +28,7 @@ interface EmailDetailProps {
 export const EmailDetail: React.FC<EmailDetailProps> = ({
   email,
   triagingId,
+  onRestoreSpam,
   onToggleStar,
   onToggleArchive,
   onToggleRead,
@@ -77,6 +79,10 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
 
   return (
     <main className="flex-1 h-full flex flex-col bg-[var(--bg)] min-w-0">
+      {email.spamReason && <div className="px-5 py-2 bg-amber-500/10 text-sm">
+        AI 已拦截 · {email.spamReason}
+        <button className="ml-3 underline" onClick={() => onRestoreSpam(email)}>恢复到收件箱</button>
+      </div>}
       {/* Action Toolbar */}
       <div className="h-[46px] app-drag px-5 flex items-center justify-between border-b border-[var(--separator)] shrink-0">
         <div className="flex items-center gap-1 app-no-drag">
@@ -240,7 +246,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
 
           {/* Body */}
           <div className="pt-1 select-text">
-            {email.htmlBody ? (
+            {email.htmlBody && !email.spamReason ? (
               <iframe
                 title="email-html-content"
                 sandbox="allow-popups allow-popups-to-escape-sandbox"

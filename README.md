@@ -7,7 +7,7 @@
 ### 1. 常用邮箱接入与本地优先存储
 * 内置常用邮箱预设：**QQ 邮箱、网易 163/126、Gmail、Outlook / Office365、iCloud、腾讯企业邮、阿里企业邮** 及任意自定义 IMAP/SMTP。
 * 邮件元数据与正文保存在本地 SQLite 数据库，HTML 邮件经 DOMPurify 净化后在沙箱 iframe 中渲染。
-* 邮箱授权码、AI API Key 全部通过 Electron `safeStorage` 加密存储于 **macOS Keychain**。
+* 邮箱授权码、AI API Key 通过 Electron `safeStorage` 使用 macOS 钥匙串保护，加密后保存到本地数据库。系统加密不可用时会提示保存失败。
 
 ### 2. BYOK 多模型 AI 智能管理
 * 原生兼容 **OpenAI 兼容接口**（DeepSeek、OpenAI、通义千问、Kimi、OpenRouter、本地 Ollama 等）以及 **Anthropic Claude**、**Google Gemini**。
@@ -42,7 +42,7 @@
 ## 本地开发与构建（macOS）
 
 ```bash
-# 安装依赖
+# 使用 pnpm 8 安装依赖（锁文件版本 6）
 pnpm install
 
 # 启动开发模式（macOS 桌面端）

@@ -10,6 +10,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { InboxChatDrawer } from './components/InboxChatDrawer'
 
 const EMPTY_COUNTS: FolderCounts = {
+  spam: 0,
   inbox: 0,
   unread: 0,
   starred: 0,
@@ -83,7 +84,7 @@ export default function App() {
       limit: 100
     })
     setEmails(list)
-    setSelectedEmail((prev) => (prev ? list.find((e) => e.id === prev.id) || prev : list[0] || null))
+    setSelectedEmail((prev) => (prev ? list.find((e) => e.id === prev.id) || list[0] || null : list[0] || null))
   }, [nav, search, selectedAccountId, unreadOnly])
 
   useEffect(() => {
@@ -98,6 +99,11 @@ export default function App() {
     })
     return unsub
   }, [notify, refreshData])
+
+  useEffect(() => window.mailAgent.ai.onProgress(failed => {
+    void refreshData()
+    if (failed) notify(`${failed} 封分拣失败，可点击「AI 整理」重试`)
+  }), [notify, refreshData])
 
   // macOS keyboard shortcuts
   useEffect(() => {
@@ -151,9 +157,11 @@ export default function App() {
   const handleBatchTriage = async () => {
     setTriaging(true)
     try {
-      const count = await window.mailAgent.ai.triageBatch(selectedAccountId, 15)
-      if (count === 0) {
-        notify('没有需要处理的未分析邮件（或请先在设置中填写 AI API Key）')
+      const { count, failed } = await window.mailAgent.ai.triageBatch(selectedAccountId, 15)
+      if (failed) {
+        notify(`已整理 ${count} 封，${failed} 封失败，可点击「AI 整理」重试`)
+      } else if (count === 0) {
+        notify('当前没有待整理的邮件')
       } else {
         notify(`AI 已完成 ${count} 封邮件的智能分类与摘要`)
       }
@@ -189,6 +197,7 @@ export default function App() {
     if (nav.type === 'needsReply') return '待回复'
     if (nav.type === 'category') return `AI · ${AI_CATEGORY_META[nav.category].label}`
     return {
+      spam: '垃圾邮件',
       inbox: '收件箱',
       starred: '星标邮件',
       archive: '已归档',
@@ -242,6 +251,11 @@ export default function App() {
       <EmailDetail
         email={selectedEmail}
         triagingId={triagingId}
+        onRestoreSpam={async (email) => {
+          await window.mailAgent.emails.restoreSpam(email.id)
+          await refreshData()
+          notify('已恢复到收件箱')
+        }}
         onToggleStar={async (e) => {
           const u = await window.mailAgent.emails.updateFlags(e.id, { isStarred: !e.isStarred })
           if (u) setSelectedEmail(u)

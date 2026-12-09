@@ -6,7 +6,11 @@ directories:
 files:
   - out/**/*
   - scripts/mcp-bridge.mjs
+  - scripts/configure-agent.mjs
   - package.json
+asarUnpack:
+  - scripts/mcp-bridge.mjs
+  - scripts/configure-agent.mjs
 mac:
   category: public.app-category.productivity
   target:

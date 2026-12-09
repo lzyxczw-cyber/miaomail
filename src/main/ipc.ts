@@ -1,4 +1,5 @@
-import { ipcMain, shell } from 'electron'
+import { configureAgent, type AgentTarget, type SetupAction } from './services/agent-setup'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import crypto from 'crypto'
 import type {
   AccountInput,
@@ -19,6 +20,10 @@ export function registerIpcHandlers(
   ai: AiService,
   mcp: LocalMcpService
 ): void {
+  ipcMain.handle('report:state', () => db.getReportState())
+  ipcMain.handle('report:configure', (_e, enabled: boolean, time: string) => db.configureReport(enabled, time))
+  ipcMain.handle('report:preview', () => db.previewReport())
+
   // Accounts
   ipcMain.handle('accounts:list', () => db.listAccounts())
   ipcMain.handle('accounts:save', (_e, input: AccountInput) => db.saveAccount(input))
@@ -29,42 +34,84 @@ export function registerIpcHandlers(
   ipcMain.handle('accounts:test', (_e, input: AccountInput) => mail.testConnection(input))
   ipcMain.handle('accounts:seedDemo', () => db.seedDemoData())
 
-  // Sync
-  ipcMain.handle('mail:syncAccount', async (_e, accountId: string) => {
-    const { fetched } = await mail.syncAccount(accountId)
-    let triaged = 0
-    const aiCfg = db.getAiConfig(true)
-    if (aiCfg.autoTriageOnSync && fetched > 0) {
-      triaged = await ai.triageBatch(accountId, aiCfg.maxEmailsPerSync)
+  let lastBatch = Promise.resolve()
+  function triage(accountId?: string, limit?: number) {
+    const broadcast = (failed: number) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send('ai:progress', failed)
+      }
     }
-    return { accountId, fetched, triaged }
-  })
+    const batch = lastBatch.then(async () => {
+      let failed = 0
+      const count = await ai.triageBatch(accountId, limit, ok => {
+        if (!ok) failed++
+        broadcast(0)
+      })
+      if (failed) broadcast(failed)
+      return { count, failed }
+    })
+    lastBatch = batch.then(() => {}, () => {})
+    return batch
+  }
 
-  ipcMain.handle('mail:syncAll', async () => {
-    const accounts = db.listAccounts()
-    const results = []
-    for (const acc of accounts) {
-      try {
-        const { fetched } = await mail.syncAccount(acc.id)
-        let triaged = 0
-        const aiCfg = db.getAiConfig(true)
-        if (aiCfg.autoTriageOnSync && fetched > 0) {
-          triaged = await ai.triageBatch(acc.id, aiCfg.maxEmailsPerSync)
+  const activeSyncs = new Map<string, Promise<{ accountId: string; fetched: number; triaged: number }>>()
+  function sync(accountId: string) {
+    const active = activeSyncs.get(accountId)
+    if (active) return active
+    const task = mail.syncAccount(accountId).then(({ fetched }) => {
+      const cfg = db.getAiConfig(false)
+      if (cfg.autoTriageOnSync) {
+        void triage(accountId, cfg.maxEmailsPerSync).catch(err => console.warn('[ai] 分拣失败', err))
+      }
+      return { accountId, fetched, triaged: 0 }
+    }).finally(() => activeSyncs.delete(accountId))
+    activeSyncs.set(accountId, task)
+    return task
+  }
+  let polling = false
+  async function syncForTriage() {
+    if (polling) return
+    const cfg = db.getAiConfig(false)
+    if (!cfg.autoTriageOnSync) return
+    const localModel = cfg.provider === 'openai-compatible' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(cfg.baseUrl)
+    if (!cfg.hasApiKey && !localModel) return
+    polling = true
+    try {
+      for (const account of db.listAccounts()) {
+        if (!db.getAiConfig(false).autoTriageOnSync) break
+        if (account.imapHost === 'imap.demo.local') continue
+        try {
+          await sync(account.id)
+          for (const window of BrowserWindow.getAllWindows()) window.webContents.send('ai:progress', 0)
+        } catch (err) {
+          console.warn('[mail] 后台同步失败', err instanceof Error ? err.message : String(err))
         }
-        results.push({ accountId: acc.id, fetched, triaged })
+      }
+      await lastBatch
+    } finally {
+      polling = false
+    }
+  }
+  const pollTimer = setInterval(() => {
+    void syncForTriage().catch(err => console.warn('[mail] 后台分类失败', err))
+  }, 5 * 60_000)
+  app.once('before-quit', () => clearInterval(pollTimer))
+  ipcMain.handle('mail:syncAccount', (_e, id: string) => sync(id))
+  ipcMain.handle('mail:syncAll', async () => {
+    const results = []
+    for (const { id } of db.listAccounts()) {
+      try {
+        results.push(await sync(id))
       } catch (err) {
-        results.push({
-          accountId: acc.id,
-          fetched: 0,
-          triaged: 0,
-          error: err instanceof Error ? err.message : String(err)
-        })
+        results.push({ accountId: id, fetched: 0, triaged: 0, error: String(err) })
       }
     }
     return results
   })
 
   // Emails
+  ipcMain.handle('emails:restoreSpam', (_e, id: string) => db.restoreSpam(id))
   ipcMain.handle('emails:list', (_e, filter?: EmailListFilter) => db.listEmails(filter))
   ipcMain.handle('emails:get', (_e, id: string) => db.getEmailById(id))
   ipcMain.handle('emails:counts', (_e, accountId?: string) => db.getFolderCounts(accountId))
@@ -101,6 +148,7 @@ export function registerIpcHandlers(
   })
 
   // AI
+  ipcMain.handle('ai:listModels', (_e, input: Pick<AiConfig, 'provider' | 'baseUrl' | 'apiKey'>) => ai.listModels(input))
   ipcMain.handle('ai:getConfig', () => db.getAiConfig(false))
   ipcMain.handle('ai:saveConfig', (_e, input: Partial<AiConfig>) => db.saveAiConfig(input))
   ipcMain.handle('ai:testConnection', (_e, override?: Partial<AiConfig>) =>
@@ -108,7 +156,7 @@ export function registerIpcHandlers(
   )
   ipcMain.handle('ai:triageEmail', (_e, emailId: string) => ai.triageEmail(emailId))
   ipcMain.handle('ai:triageBatch', (_e, accountId?: string, limit?: number) =>
-    ai.triageBatch(accountId, limit)
+    triage(accountId, limit)
   )
   ipcMain.handle(
     'ai:draftReply',
@@ -150,6 +198,8 @@ export function registerIpcHandlers(
   })
 
   // MCP
+  ipcMain.handle('mcp:configureAgent', (event, target: AgentTarget, action: SetupAction) =>
+    configureAgent(mcp.getStatus(), target, action, BrowserWindow.fromWebContents(event.sender)))
   ipcMain.handle('mcp:getStatus', () => mcp.getStatus())
   ipcMain.handle('mcp:updateConfig', async (_e, input: Partial<McpConfig>) => {
     db.saveMcpConfig(input)

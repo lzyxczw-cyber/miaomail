@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import nodemailer from 'nodemailer'
@@ -111,7 +112,11 @@ export class MailService {
 
       try {
         const mailbox = client.mailbox
-        const total = mailbox && typeof mailbox !== 'boolean' ? mailbox.exists : 0
+        if (!mailbox || typeof mailbox === 'boolean' || mailbox.uidValidity == null) {
+          throw new Error('无法获取收件箱 UIDVALIDITY')
+        }
+        const reconcile = this.db.prepareInbox(accountId, String(mailbox.uidValidity))
+        const total = mailbox.exists
         if (total > 0) {
           const highestUid = this.db.getHighestUid(accountId, 'INBOX')
           let range: string
@@ -121,7 +126,7 @@ export class MailService {
             range = `${highestUid + 1}:*`
             useUid = true
           } else {
-            const start = Math.max(1, total - maxFetch + 1)
+            const start = reconcile ? 1 : Math.max(1, total - maxFetch + 1)
             range = `${start}:${total}`
           }
 
@@ -144,6 +149,9 @@ export class MailService {
             }))
 
             const flags = msg.flags || new Set<string>()
+            if (reconcile && parsed.messageId) {
+              this.db.rebindInboxMessage(accountId, parsed.messageId, msg.uid)
+            }
             const saved = this.db.upsertEmail({
               accountId,
               folder: 'INBOX',
@@ -200,7 +208,7 @@ export class MailService {
     }
 
     if (account.smtpHost === 'smtp.demo.local') {
-      const fakeId = `<demo-sent-${Date.now()}@mailagent.local>`
+      const fakeId = `<demo-sent-${randomUUID()}@mailagent.local>`
       this.saveSentCopy(account.id, account.name, account.email, input, fakeId)
       if (input.draftId) this.db.deleteDraft(input.draftId)
       this.db.logAction(actor, 'send_email', fakeId, `Demo send to ${input.to}`)
@@ -243,7 +251,7 @@ export class MailService {
     input: SendEmailInput,
     messageId: string
   ): void {
-    const uid = Math.floor(Date.now() / 1000)
+    const uid = this.db.getHighestUid(accountId, 'Sent') + 1
     this.db.upsertEmail({
       accountId,
       folder: 'Sent',

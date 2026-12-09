@@ -8,9 +8,12 @@
  *   MAIL_AGENT_MCP_TOKEN (required: Bearer token copied from MailAgent Settings -> MCP)
  */
 import readline from 'readline'
+import { readFileSync } from 'node:fs'
 
-const endpoint = process.env.MAIL_AGENT_MCP_URL || 'http://127.0.0.1:3847/mcp'
-const token = process.env.MAIL_AGENT_MCP_TOKEN || ''
+const connection = process.argv[2] === '--connection'
+  ? JSON.parse(readFileSync(process.argv[3], 'utf8')) : null
+const endpoint = connection?.endpoint || process.env.MAIL_AGENT_MCP_URL || 'http://127.0.0.1:3847/mcp'
+const token = connection?.token || process.env.MAIL_AGENT_MCP_TOKEN || ''
 
 const rl = readline.createInterface({
   input: process.stdin,
@@ -31,6 +34,7 @@ rl.on('line', async (line) => {
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',

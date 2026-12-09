@@ -3,6 +3,7 @@ import {
   Inbox,
   Star,
   Archive,
+  ShieldAlert,
   Send,
   FileEdit,
   Sparkles,
@@ -17,7 +18,7 @@ import type { Account, AiCategory, FolderCounts, McpStatus } from '@shared/types
 import { AI_CATEGORY_META } from '@shared/presets'
 
 export type NavView =
-  | { type: 'folder'; folder: 'inbox' | 'starred' | 'archive' | 'sent' | 'drafts' }
+  | { type: 'folder'; folder: 'inbox' | 'starred' | 'archive' | 'sent' | 'drafts' | 'spam' }
   | { type: 'needsReply' }
   | { type: 'category'; category: AiCategory }
 
@@ -60,7 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const itemActive = 'bg-[#0088FF]/12 text-[#0088FF] dark:bg-[#0A84FF]/20 dark:text-[#4DA6FF] font-medium'
   const itemInactive = 'text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
 
-  const categories: AiCategory[] = ['important', 'work', 'finance', 'personal', 'notification', 'newsletter']
+  const categories: AiCategory[] = ['important', 'work', 'finance', 'personal', 'notification', 'newsletter', 'other']
 
   return (
     <aside className="w-[228px] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg-sidebar)] backdrop-blur-xl">
@@ -159,6 +160,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </button>
         </div>
+
+        <button onClick={() => onSelectNav({ type: 'folder', folder: 'spam' })}
+          className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'spam' }) ? itemActive : itemInactive}`}>
+          <span className="flex items-center gap-2"><ShieldAlert className="w-4 h-4 opacity-80" />垃圾邮件</span>
+          {counts.spam > 0 && <span>{counts.spam}</span>}
+        </button>
 
         {/* AI Smart Categories */}
         <div>

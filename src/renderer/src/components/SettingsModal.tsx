@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react'
+import { ReportSettings } from './ReportSettings'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   X,
   Sparkles,
   Cpu,
   ListChecks,
+  Clock,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -17,7 +19,7 @@ import type { AiCategory, AiConfig, AiRule, McpStatus } from '@shared/types'
 import { AI_CATEGORY_META, AI_PROVIDER_PRESETS } from '@shared/presets'
 
 interface SettingsModalProps {
-  initialTab?: 'ai' | 'rules' | 'mcp'
+  initialTab?: 'ai' | 'rules' | 'mcp' | 'report'
   onClose: () => void
   onMcpUpdated: (status: McpStatus) => void
 }
@@ -27,13 +29,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onMcpUpdated
 }) => {
-  const [tab, setTab] = useState<'ai' | 'rules' | 'mcp'>(initialTab)
+  const [tab, setTab] = useState<'ai' | 'rules' | 'mcp' | 'report'>(initialTab)
 
   // AI config state
   const [aiCfg, setAiCfg] = useState<AiConfig | null>(null)
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [aiTesting, setAiTesting] = useState(false)
   const [aiFeedback, setAiFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+
+  const [models, setModels] = useState<string[]>([])
+  const [modelStatus, setModelStatus] = useState('')
+  const [loadingModels, setLoadingModels] = useState(false)
+  const modelRequest = useRef(0)
+  useEffect(() => {
+    modelRequest.current++
+    setModels([])
+    setModelStatus('')
+    setLoadingModels(false)
+    return () => { modelRequest.current++ }
+  }, [aiCfg?.provider, aiCfg?.baseUrl, apiKeyInput])
+
+  const fetchModels = async () => {
+    if (!aiCfg) return
+    const request = ++modelRequest.current
+    setLoadingModels(true)
+    setModelStatus('')
+    try {
+      const ids = await window.mailAgent.ai.listModels({
+        provider: aiCfg.provider, baseUrl: aiCfg.baseUrl, apiKey: apiKeyInput
+      })
+      if (request !== modelRequest.current) return
+      setModels(ids)
+      setModelStatus(ids.length ? `已获取 ${ids.length} 个模型` : '服务未返回可选模型，可手动填写')
+    } catch (error) {
+      if (request === modelRequest.current) setModelStatus(String(error).replace(/^.*?Error: (?:Error: )?/, ''))
+    } finally {
+      if (request === modelRequest.current) setLoadingModels(false)
+    }
+  }
 
   // Rules state
   const [rules, setRules] = useState<AiRule[]>([])
@@ -45,6 +78,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // MCP state
   const [mcp, setMcp] = useState<McpStatus | null>(null)
   const [mcpPort, setMcpPort] = useState(3847)
+  const [agent, setAgent] = useState<'codex' | 'cursor' | 'claude'>('codex')
+  const [settingUp, setSettingUp] = useState(false)
+  const [setupMessage, setSetupMessage] = useState('')
+  const setupAgent = async (action: 'install' | 'share' | 'copy') => {
+    setSettingUp(true)
+    setSetupMessage('')
+    try {
+      await window.mailAgent.mcp.configureAgent(agent, action)
+      setSetupMessage({ install: '已配置，请重新加载目标客户端。', share: '请选择接收配置指令的应用。', copy: '已复制，可粘贴到本机 Agent 的对话中。' }[action])
+    } catch (err) {
+      setSetupMessage(String(err).replace(/^.*?Error: (?:Error: )?/, ''))
+    } finally { setSettingUp(false) }
+  }
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
   useEffect(() => {
@@ -201,6 +247,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {[
               { id: 'ai', label: 'AI 模型 (BYOK)', icon: Sparkles },
               { id: 'rules', label: '智能分拣规则', icon: ListChecks },
+              { id: 'report', label: '邮件简报', icon: Clock },
               { id: 'mcp', label: 'MCP 服务 (Agent 互联)', icon: Cpu }
             ].map((t) => {
               const Icon = t.icon
@@ -208,7 +255,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               return (
                 <button
                   key={t.id}
-                  onClick={() => setTab(t.id as 'ai' | 'rules' | 'mcp')}
+                  onClick={() => setTab(t.id as 'ai' | 'rules' | 'mcp' | 'report')}
                   className={`inline-flex items-center gap-1.5 pb-2.5 text-[13px] font-medium border-b-2 transition-colors ${
                     active
                       ? 'border-[#0088FF] text-[#0088FF]'
@@ -225,6 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
+          {tab === 'report' && <ReportSettings />}
           {tab === 'ai' && aiCfg && (
             <div className="space-y-4">
               <div>
@@ -283,6 +331,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                   )}
                 </label>
+                <div className="flex items-center gap-2">
                 <input
                   type="password"
                   value={apiKeyInput}
@@ -290,27 +339,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   placeholder={aiCfg.hasApiKey ? '••••••••••••••••' : 'sk-...（本地 Ollama 可留空）'}
                   className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
                 />
+                <button type="button" onClick={fetchModels} disabled={loadingModels}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]">
+                  {loadingModels ? '获取中…' : '获取模型'}
+                </button>
+                </div>
+                <p role="status" className="text-xs text-[var(--label-secondary)]">{modelStatus}</p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] font-medium mb-1">主力模型（写作 / 问答）</label>
-                  <input
-                    type="text"
-                    value={aiCfg.model}
-                    onChange={(e) => setAiCfg({ ...aiCfg, model: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium mb-1">轻量模型（自动分类 / 摘要）</label>
-                  <input
-                    type="text"
-                    value={aiCfg.fastModel}
-                    onChange={(e) => setAiCfg({ ...aiCfg, fastModel: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
-                  />
-                </div>
+                {(['model', 'fastModel'] as const).map(field => {
+                  const label = field === 'model' ? '主力模型（写作 / 问答）' : '轻量模型（自动分类 / 摘要）'
+                  const style = 'w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]'
+                  return <div key={field} className="space-y-1">
+                    <label htmlFor={field} className="block text-[12px] font-medium">{label}</label>
+                    {models.length > 0 && <select aria-label={label + '列表'} className={style}
+                      value={models.includes(aiCfg[field]) ? aiCfg[field] : ''}
+                      onChange={e => setAiCfg({ ...aiCfg, [field]: e.target.value })}>
+                      <option value="" disabled>从列表选择</option>
+                      {models.map(id => <option key={id} value={id}>{id}</option>)}
+                    </select>}
+                    <input id={field} type="text" value={aiCfg[field]} className={style}
+                      onChange={e => setAiCfg({ ...aiCfg, [field]: e.target.value })} />
+                  </div>
+                })}
               </div>
 
               <label className="flex items-center gap-2 text-[13px] pt-1 cursor-pointer">
@@ -320,7 +372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => setAiCfg({ ...aiCfg, autoTriageOnSync: e.target.checked })}
                   className="rounded"
                 />
-                每次同步新邮件后自动运行 AI 分拣与摘要
+                每 5 分钟同步邮箱，由 AI 自动分类、生成摘要并拦截垃圾邮件
               </label>
 
               {aiFeedback && (
@@ -550,6 +602,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => handleUpdateMcp({ allowSendEmail: e.target.checked })}
                 />
               </label>
+
+              <section className="p-3 rounded-xl border border-[var(--separator)] space-y-2">
+                <label htmlFor="agent-client" className="block text-[13px] font-medium">连接本机 Agent</label>
+                <div className="flex items-center flex-wrap gap-2 text-[12px]">
+                  <select id="agent-client" value={agent} disabled={settingUp} onChange={e => {
+                    setAgent(e.target.value as typeof agent)
+                    setSetupMessage('')
+                  }} className="px-2 py-1.5 rounded-lg bg-[var(--bg-secondary)]">
+                    <option value="codex">Codex</option><option value="cursor">Cursor</option><option value="claude">Claude Desktop</option>
+                  </select>
+                  <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('install')}
+                    className="px-3 py-1.5 rounded-lg bg-[#0088FF] text-white disabled:opacity-40">一键配置</button>
+                  <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('share')}
+                    className="px-2 py-1.5 text-[#0088FF]">发送给 Agent…</button>
+                  <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('copy')}
+                    className="px-2 py-1.5 text-[#0088FF]">复制配置指令</button>
+                </div>
+                {setupMessage && <p role="status" className="text-[12px]">{setupMessage}</p>}
+              </section>
 
               {/* Config Snippets */}
               <div className="space-y-3">

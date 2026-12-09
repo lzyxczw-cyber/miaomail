@@ -5,15 +5,10 @@ const PLAIN_PREFIX = 'plain:v1:'
 
 export function encryptSecret(plain: string): string {
   if (!plain) return ''
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      const encrypted = safeStorage.encryptString(plain)
-      return `${ENC_PREFIX}${encrypted.toString('base64')}`
-    }
-  } catch (err) {
-    console.warn('[secret] safeStorage encryption unavailable, falling back:', err)
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('系统钥匙串不可用，请解锁钥匙串后再保存凭据。')
   }
-  return `${PLAIN_PREFIX}${Buffer.from(plain, 'utf8').toString('base64')}`
+  return ENC_PREFIX + safeStorage.encryptString(plain).toString('base64')
 }
 
 export function decryptSecret(stored: string): string {
