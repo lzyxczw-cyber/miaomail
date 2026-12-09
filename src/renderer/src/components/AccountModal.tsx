@@ -13,20 +13,22 @@ import {
   EyeOff,
   HelpCircle,
   ShieldCheck,
-  Sparkles
+  Sparkles,
+  Trash2
 } from 'lucide-react'
-import type { AccountInput, MailProviderId } from '@shared/types'
-import {
-  MAIL_PROVIDER_PRESETS,
-  detectMailProviderByEmail,
-  type MailProviderPreset
-} from '@shared/presets'
+import type { Account, AccountInput, MailProviderId } from '@shared/types'
+import { MAIL_PROVIDER_PRESETS, detectMailProviderByEmail, type MailProviderPreset } from '@shared/presets'
 import appIcon from '../assets/icon.png'
 
 interface AccountModalProps {
+  account?: Account
   onClose: () => void
-  onSaved: () => void
+  onSaved: (input: AccountInput) => Promise<unknown>
+  onDeleted: (account: Account) => Promise<void>
+  notify: (text: string, tone?: 'info' | 'error') => void
 }
+
+const CUSTOM_PRESET = MAIL_PROVIDER_PRESETS.find((preset) => preset.id === 'custom')!
 
 function getTroubleshootingTips(errorMsg: string, preset?: MailProviderPreset): string[] {
   const lower = errorMsg.toLowerCase()
@@ -56,30 +58,31 @@ function getTroubleshootingTips(errorMsg: string, preset?: MailProviderPreset): 
   return tips
 }
 
-export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) => {
-  const defaultPreset = MAIL_PROVIDER_PRESETS[0]
-  const [step, setStep] = useState<1 | 2>(1)
-  const [provider, setProvider] = useState<MailProviderId>(defaultPreset.id)
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [username, setUsername] = useState('')
+export const AccountModal: React.FC<AccountModalProps> = ({ account, onClose, onSaved, onDeleted, notify }) => {
+  const editing = Boolean(account)
+  const initialPreset =
+    MAIL_PROVIDER_PRESETS.find((preset) => preset.id === account?.provider) || MAIL_PROVIDER_PRESETS[0]
+  const [step, setStep] = useState<1 | 2>(editing ? 2 : 1)
+  const [provider, setProvider] = useState<MailProviderId>(initialPreset.id)
+  const [name, setName] = useState(account?.name || '')
+  const [email, setEmail] = useState(account?.email || '')
+  const [username, setUsername] = useState(account?.username || '')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [imapHost, setImapHost] = useState(defaultPreset.imapHost)
-  const [imapPort, setImapPort] = useState(defaultPreset.imapPort)
-  const [imapSecure, setImapSecure] = useState(defaultPreset.imapSecure)
-  const [smtpHost, setSmtpHost] = useState(defaultPreset.smtpHost)
-  const [smtpPort, setSmtpPort] = useState(defaultPreset.smtpPort)
-  const [smtpSecure, setSmtpSecure] = useState(defaultPreset.smtpSecure)
-  const [showGuide, setShowGuide] = useState(true)
-  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [imapHost, setImapHost] = useState(account?.imapHost || initialPreset.imapHost)
+  const [imapPort, setImapPort] = useState(account?.imapPort ?? initialPreset.imapPort)
+  const [imapSecure, setImapSecure] = useState(account?.imapSecure ?? initialPreset.imapSecure)
+  const [smtpHost, setSmtpHost] = useState(account?.smtpHost || initialPreset.smtpHost)
+  const [smtpPort, setSmtpPort] = useState(account?.smtpPort ?? initialPreset.smtpPort)
+  const [smtpSecure, setSmtpSecure] = useState(account?.smtpSecure ?? initialPreset.smtpSecure)
+  const [showGuide, setShowGuide] = useState(!editing)
+  const [showAdvanced, setShowAdvanced] = useState(account?.provider === 'custom')
   const [autoDetectedLabel, setAutoDetectedLabel] = useState<string | null>(null)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
-  const currentPreset =
-    MAIL_PROVIDER_PRESETS.find((p) => p.id === provider) || MAIL_PROVIDER_PRESETS[0]
+  const currentPreset = MAIL_PROVIDER_PRESETS.find((p) => p.id === provider) || MAIL_PROVIDER_PRESETS[0]
 
   const applyPreset = (id: MailProviderId, advance = false) => {
     setProvider(id)
@@ -107,19 +110,22 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
     const detected = detectMailProviderByEmail(val)
     if (detected) {
       setAutoDetectedLabel(detected.label)
-      if (detected.id !== provider) {
-        applyPreset(detected.id, false)
-      }
-    } else {
-      setAutoDetectedLabel(null)
+      if (detected.id !== provider) applyPreset(detected.id, false)
+      return
+    }
+    setAutoDetectedLabel(null)
+    // 未收录的域名不能沿用上一个服务商的服务器地址，否则会连错服务器
+    const hasDomain = val.includes('@') && val.split('@')[1]?.includes('.')
+    if (hasDomain && provider !== 'custom' && !editing) {
+      applyPreset('custom', false)
     }
   }
 
   const buildInput = (): AccountInput => {
-    // Gmail App Passwords are often copied with spaces (e.g. "abcd efgh ijkl mnop")
-    const normalizedPassword =
-      provider === 'gmail' ? password.replace(/\s+/g, '') : password.trim()
+    // Gmail 应用专用密码经常带空格（"abcd efgh ijkl mnop"），保存前清理
+    const normalizedPassword = provider === 'gmail' ? password.replace(/\s+/g, '') : password.trim()
     return {
+      id: account?.id,
       name: name.trim() || email.trim(),
       email: email.trim(),
       provider,
@@ -134,12 +140,18 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
     }
   }
 
+  const validate = (): string | null => {
+    if (!email.trim()) return '请填写邮箱地址'
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return '邮箱地址格式不正确'
+    if (!imapHost.trim() || !smtpHost.trim()) return '请填写 IMAP / SMTP 服务器地址'
+    if (!editing && !password.trim()) return `请填写${currentPreset.passwordLabel}`
+    return null
+  }
+
   const handleTest = async () => {
-    if (!email.trim() || !password.trim()) {
-      setFeedback({
-        ok: false,
-        msg: `请先填写邮箱地址和${currentPreset.passwordLabel}。`
-      })
+    const problem = validate()
+    if (problem) {
+      setFeedback({ ok: false, msg: problem })
       return
     }
     setTesting(true)
@@ -151,26 +163,29 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
       } else {
         setFeedback({ ok: false, msg: res.error || '连接失败' })
       }
+    } catch (err) {
+      setFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
     } finally {
       setTesting(false)
     }
   }
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!email.trim() || !imapHost.trim() || !smtpHost.trim() || !password.trim()) {
-      setFeedback({
-        ok: false,
-        msg: `请完整填写邮箱地址、${currentPreset.passwordLabel}与服务器信息。`
-      })
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const problem = validate()
+    if (problem) {
+      setFeedback({ ok: false, msg: problem })
       return
     }
     setSaving(true)
     setFeedback(null)
     try {
-      const saved = await window.mailAgent.accounts.save(buildInput())
-      window.mailAgent.mail.syncAccount(saved.id).catch(() => {})
-      onSaved()
+      const saved = await onSaved(buildInput())
+      notify(editing ? '账号已更新' : '账号已添加，正在同步邮件…')
+      if (!editing) {
+        const id = (saved as { id?: string } | undefined)?.id
+        if (id) void window.mailAgent.mail.syncAccount(id).catch(() => {})
+      }
       onClose()
     } catch (err) {
       setFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
@@ -179,19 +194,27 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
     }
   }
 
+  const handleDelete = async () => {
+    if (!account) return
+    if (!window.confirm(`删除账号 ${account.email}？本机缓存的该账号邮件与草稿会一并删除，服务器上的邮件不受影响。`)) return
+    await onDeleted(account)
+    onClose()
+  }
+
   return (
     <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[580px] rounded-2xl bg-[var(--bg)] border border-[var(--separator)] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-        {/* Header */}
+      <div className="w-full max-w-[620px] rounded-2xl bg-[var(--bg)] border border-[var(--separator)] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
         <div className="px-5 py-3.5 border-b border-[var(--separator)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <img src={appIcon} alt="喵邮" className="w-6 h-6 rounded-md" draggable={false} />
             <div>
-              <h3 className="text-[15px] font-semibold leading-tight">添加邮箱账号</h3>
+              <h3 className="text-[15px] font-semibold leading-tight">{editing ? '编辑邮箱账号' : '添加邮箱账号'}</h3>
               <p className="text-[11px] text-[var(--label-secondary)]">
-                {step === 1
-                  ? '第 1 步 / 共 2 步 · 选择邮箱服务商或输入邮箱自动识别'
-                  : `第 2 步 / 共 2 步 · 填写 ${currentPreset.label} 授权信息`}
+                {editing
+                  ? '修改服务器配置；不填授权码则沿用已保存的凭据'
+                  : step === 1
+                    ? '第 1 步 / 共 2 步 · 选择邮箱服务商或输入邮箱自动识别'
+                    : `第 2 步 / 共 2 步 · 填写 ${currentPreset.label} 授权信息`}
               </p>
             </div>
           </div>
@@ -204,46 +227,42 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
           </button>
         </div>
 
-        {/* Stepper bar */}
-        <div className="px-5 py-2.5 bg-[var(--bg-secondary)]/60 border-b border-[var(--separator)] flex items-center gap-3 text-[12px] shrink-0">
-          <button
-            type="button"
-            onClick={() => setStep(1)}
-            className={`inline-flex items-center gap-1.5 font-medium transition-colors ${
-              step === 1 ? 'text-[var(--tint-text)]' : 'text-[var(--label-secondary)] hover:text-[var(--label)]'
-            }`}
-          >
-            <span
-              className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-semibold ${
-                step === 1
-                  ? 'bg-[var(--tint)] text-white'
-                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+        {!editing && (
+          <div className="px-5 py-2.5 bg-[var(--bg-secondary)]/60 border-b border-[var(--separator)] flex items-center gap-3 text-[12px] shrink-0">
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              className={`inline-flex items-center gap-1.5 font-medium transition-colors ${
+                step === 1 ? 'text-[var(--tint-text)]' : 'text-[var(--label-secondary)] hover:text-[var(--label)]'
               }`}
             >
-              {step === 1 ? '1' : '✓'}
-            </span>
-            选择邮箱
-          </button>
-          <span className="h-px flex-1 bg-[var(--separator)]" />
-          <span
-            className={`inline-flex items-center gap-1.5 font-medium ${
-              step === 2 ? 'text-[var(--tint-text)]' : 'text-[var(--label-secondary)]'
-            }`}
-          >
+              <span
+                className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-semibold ${
+                  step === 1 ? 'bg-[var(--tint)] text-white' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {step === 1 ? '1' : '✓'}
+              </span>
+              选择邮箱
+            </button>
+            <span className="h-px flex-1 bg-[var(--separator)]" />
             <span
-              className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-semibold ${
-                step === 2
-                  ? 'bg-[var(--tint)] text-white'
-                  : 'bg-black/8 dark:bg-white/10 text-[var(--label-secondary)]'
+              className={`inline-flex items-center gap-1.5 font-medium ${
+                step === 2 ? 'text-[var(--tint-text)]' : 'text-[var(--label-secondary)]'
               }`}
             >
-              2
+              <span
+                className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-semibold ${
+                  step === 2 ? 'bg-[var(--tint)] text-white' : 'bg-black/8 dark:bg-white/10 text-[var(--label-secondary)]'
+                }`}
+              >
+                2
+              </span>
+              授权与连接
             </span>
-            授权与连接
-          </span>
-        </div>
+          </div>
+        )}
 
-        {/* Step 1: Quick email detection + Provider picker */}
         {step === 1 ? (
           <div className="p-5 space-y-5 overflow-y-auto">
             <div>
@@ -280,12 +299,15 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
                   已自动识别为「{autoDetectedLabel}」，点击「下一步」查看获取授权码指引
                 </p>
               )}
+              {!autoDetectedLabel && email.includes('@') && provider === 'custom' && (
+                <p className="mt-1.5 text-[11px] text-[var(--label-secondary)]">
+                  未识别到内置服务商，已切换为「自定义 IMAP / SMTP」，请在下一步填写服务器地址。
+                </p>
+              )}
             </div>
 
             <div>
-              <div className="text-[12px] font-medium mb-2 text-[var(--label-secondary)]">
-                或直接选择你的邮箱服务商
-              </div>
+              <div className="text-[12px] font-medium mb-2 text-[var(--label-secondary)]">或直接选择你的邮箱服务商</div>
               <div className="grid grid-cols-3 gap-2">
                 {MAIL_PROVIDER_PRESETS.map((p) => {
                   const active = provider === p.id
@@ -300,16 +322,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
                           : 'border-[var(--separator)] hover:border-[var(--tint)]/50 hover:bg-[var(--bg-secondary)]'
                       }`}
                     >
-                      <div
-                        className={`text-[13px] font-medium ${
-                          active ? 'text-[var(--tint-text)]' : 'text-[var(--label)]'
-                        }`}
-                      >
+                      <div className={`text-[13px] font-medium ${active ? 'text-[var(--tint-text)]' : 'text-[var(--label)]'}`}>
                         {p.label}
                       </div>
-                      <div className="text-[11px] text-[var(--label-secondary)] mt-0.5 truncate">
-                        {p.badge}
-                      </div>
+                      <div className="text-[11px] text-[var(--label-secondary)] mt-0.5 truncate">{p.badge}</div>
                     </button>
                   )
                 })}
@@ -318,15 +334,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
 
             <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--bg-secondary)] text-[11px] text-[var(--label-secondary)]">
               <ShieldCheck className="w-4 h-4 text-[var(--ai-accent)] shrink-0" />
-              <span>
-                喵邮采用本地优先架构，邮箱密码/授权码通过 macOS 钥匙串加密保存在本机，不会上传至任何第三方服务器。
-              </span>
+              <span>喵邮采用本地优先架构，邮箱密码/授权码通过 macOS 钥匙串加密保存在本机，不会上传至任何第三方服务器。</span>
             </div>
           </div>
         ) : (
-          /* Step 2: Guided credentials & test */
           <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto">
-            {/* Selected provider bar */}
             <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)]">
               <div>
                 <div className="text-[13px] font-semibold">{currentPreset.label}</div>
@@ -336,16 +348,17 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
                     : `已自动配置 ${imapHost}:${imapPort} · ${smtpHost}:${smtpPort}`}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className="text-[12px] font-medium text-[var(--tint-text)] hover:underline shrink-0"
-              >
-                更换服务商
-              </button>
+              {!editing && (
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="text-[12px] font-medium text-[var(--tint-text)] hover:underline shrink-0"
+                >
+                  更换服务商
+                </button>
+              )}
             </div>
 
-            {/* Step-by-step authorization code guide */}
             <div className="rounded-xl border border-[var(--tint)]/25 bg-[var(--tint-soft)]/55 overflow-hidden">
               <button
                 type="button"
@@ -392,7 +405,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
               )}
             </div>
 
-            {/* Core fields */}
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -426,16 +438,16 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
 
               <div>
                 <label htmlFor="acc-password" className="block text-[12px] font-medium mb-1">
-                  {currentPreset.passwordLabel} *
+                  {currentPreset.passwordLabel} {editing ? '（留空则不变）' : '*'}
                 </label>
                 <div className="relative">
                   <input
                     id="acc-password"
                     type={showPassword ? 'text' : 'password'}
-                    required
+                    required={!editing}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={currentPreset.passwordPlaceholder}
+                    placeholder={editing ? '不修改请留空' : currentPreset.passwordPlaceholder}
                     className="w-full pl-3 pr-9 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] focus:border-[var(--tint)] focus:outline-none text-[13px]"
                   />
                   <button
@@ -450,29 +462,20 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
               </div>
             </div>
 
-            {/* Collapsible Advanced Server Config */}
             <div className="rounded-xl border border-[var(--separator)] overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowAdvanced((v) => !v)}
                 className="w-full px-3.5 py-2 flex items-center justify-between text-[12px] text-[var(--label-secondary)] hover:text-[var(--label)] bg-[var(--bg-secondary)]/50"
               >
-                <span className="font-medium">
-                  高级设置（IMAP / SMTP 服务器、端口与用户名）
-                </span>
-                {showAdvanced ? (
-                  <ChevronDown className="w-4 h-4" />
-                ) : (
-                  <ChevronRight className="w-4 h-4" />
-                )}
+                <span className="font-medium">高级设置（IMAP / SMTP 服务器、端口与用户名）</span>
+                {showAdvanced ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
               </button>
 
               {showAdvanced && (
                 <div className="p-3.5 space-y-3 border-t border-[var(--separator)]">
                   <div>
-                    <label className="block text-[12px] font-medium mb-1">
-                      登录用户名（留空则默认与邮箱地址一致）
-                    </label>
+                    <label className="block text-[12px] font-medium mb-1">登录用户名（留空则默认与邮箱地址一致）</label>
                     <input
                       type="text"
                       value={username}
@@ -526,19 +529,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
 
                   <div className="flex items-center gap-5 text-[12px]">
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={imapSecure}
-                        onChange={(e) => setImapSecure(e.target.checked)}
-                      />
+                      <input type="checkbox" checked={imapSecure} onChange={(e) => setImapSecure(e.target.checked)} />
                       IMAP 启用 SSL/TLS
                     </label>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={smtpSecure}
-                        onChange={(e) => setSmtpSecure(e.target.checked)}
-                      />
+                      <input type="checkbox" checked={smtpSecure} onChange={(e) => setSmtpSecure(e.target.checked)} />
                       SMTP 启用 SSL/TLS
                     </label>
                   </div>
@@ -546,7 +541,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
               )}
             </div>
 
-            {/* Feedback & actionable troubleshooting */}
             {feedback && (
               <div
                 className={`px-3.5 py-2.5 rounded-xl text-[12px] space-y-1.5 ${
@@ -573,17 +567,18 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
               </div>
             )}
 
-            {/* Footer actions */}
             <div className="flex items-center justify-between pt-2.5 border-t border-[var(--separator)]">
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setStep(1)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/5 dark:hover:bg-white/10"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  上一步
-                </button>
+                {!editing && (
+                  <button
+                    type="button"
+                    onClick={() => setStep(1)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    上一步
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleTest}
@@ -593,6 +588,16 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
                   {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   测试连接
                 </button>
+                {editing && (
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] text-red-600 dark:text-red-400 hover:bg-red-500/10"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    删除账号
+                  </button>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -607,7 +612,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({ onClose, onSaved }) 
                   disabled={saving}
                   className="px-4 py-1.5 rounded-lg text-[12px] font-medium bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white disabled:opacity-50 transition-colors"
                 >
-                  {saving ? '保存中…' : '保存并同步'}
+                  {saving ? '保存中…' : editing ? '保存修改' : '保存并同步'}
                 </button>
               </div>
             </div>

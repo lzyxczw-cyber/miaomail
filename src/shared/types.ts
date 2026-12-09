@@ -20,6 +20,9 @@ export type AiCategory =
 
 export type AiPriority = 'high' | 'medium' | 'low'
 
+/** 邮件所在文件夹（本地视图分类） */
+export type MailFolder = 'INBOX' | 'Sent' | 'Drafts' | 'Trash' | 'Junk' | 'Archive'
+
 export interface Account {
   id: string
   name: string
@@ -54,6 +57,8 @@ export interface AccountInput {
 }
 
 export interface EmailAttachment {
+  /** 稳定的附件标识（用于下载/打开） */
+  id: string
   filename: string
   contentType: string
   size: number
@@ -79,6 +84,7 @@ export interface EmailMessage {
   isStarred: boolean
   spamReason?: string | null
   isArchived: boolean
+  isDeleted: boolean
   hasAttachments: boolean
   attachments: EmailAttachment[]
   aiCategory: AiCategory | null
@@ -89,9 +95,12 @@ export interface EmailMessage {
   aiProcessedAt: string | null
 }
 
+/** 列表视图只需要摘要字段，避免把整封正文序列化到渲染进程 */
+export type EmailSummary = Omit<EmailMessage, 'textBody' | 'htmlBody'>
+
 export interface EmailListFilter {
   accountId?: string
-  folder?: 'inbox' | 'starred' | 'archive' | 'spam' | 'sent' | 'all'
+  folder?: 'inbox' | 'starred' | 'archive' | 'spam' | 'sent' | 'drafts' | 'trash' | 'all'
   aiCategory?: AiCategory
   needsReply?: boolean
   unreadOnly?: boolean
@@ -100,15 +109,23 @@ export interface EmailListFilter {
   offset?: number
 }
 
+export interface EmailListResult {
+  emails: EmailSummary[]
+  total: number
+  hasMore: boolean
+}
+
 export interface Draft {
   id: string
   accountId: string
   toAddresses: string
   ccAddresses: string
+  bccAddresses: string
   subject: string
   body: string
   inReplyToEmailId: string | null
   createdBy: 'user' | 'ai' | 'mcp'
+  attachments: EmailAttachment[]
   createdAt: string
   updatedAt: string
 }
@@ -161,6 +178,8 @@ export interface McpStatus {
   allowSendEmail: boolean
   bridgeScriptPath: string
   recentLogs: McpActivityLog[]
+  /** 最近一次启动/切换失败的原因（成功启动后清空） */
+  lastError?: string | null
 }
 
 export interface ActionLog {
@@ -172,15 +191,27 @@ export interface ActionLog {
   createdAt: string
 }
 
+export interface OutgoingAttachmentInput {
+  id?: string
+  filename: string
+  contentType: string
+  size: number
+  /** 本地暂存文件绝对路径（由主进程在发送/存草稿时读取） */
+  path: string
+}
+
 export interface SendEmailInput {
   accountId: string
   to: string
   cc?: string
+  bcc?: string
   subject: string
   text: string
   html?: string
   inReplyTo?: string
+  references?: string
   draftId?: string
+  attachments?: OutgoingAttachmentInput[]
 }
 
 export interface AiTriageResult {
@@ -196,6 +227,7 @@ export interface SyncResult {
   accountId: string
   fetched: number
   triaged: number
+  folders?: Record<string, number>
   error?: string
 }
 
@@ -207,6 +239,8 @@ export interface FolderCounts {
   needsReply: number
   archive: number
   drafts: number
+  trash: number
+  sent: number
   categories: Record<string, number>
 }
 

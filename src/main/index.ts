@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, Menu, nativeImage, Notification, powerMonitor, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, nativeImage, powerMonitor, session, shell } from 'electron'
 import { DatabaseService } from './services/db'
 import { MailService } from './services/mail'
 import { AiService } from './services/ai'
@@ -10,6 +10,21 @@ import { registerIpcHandlers } from './ipc'
 let mainWindow: BrowserWindow | null = null
 let dbService: DatabaseService | null = null
 let mcpService: LocalMcpService | null = null
+let shuttingDown = false
+
+// 单实例锁：避免两个实例各自持有一份内存数据库并互相覆盖
+const gotTheLock = app.requestSingleInstanceLock()
+if (!gotTheLock) {
+  app.quit()
+}
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  }
+})
 
 function createMenu(): void {
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -73,6 +88,58 @@ function resolveAppIconPath(): string | undefined {
   return candidates.find((p) => fs.existsSync(p))
 }
 
+/** 只允许在系统浏览器打开 http(s)/mailto，其它协议一律丢弃 */
+function openExternalSafely(rawUrl: string): void {
+  try {
+    const parsed = new URL(rawUrl)
+    if (['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
+      void shell.openExternal(rawUrl)
+    }
+  } catch {
+    // 非法 URL 直接忽略
+  }
+}
+
+function isInternalUrl(rawUrl: string): boolean {
+  if (!rawUrl) return true
+  if (rawUrl.startsWith('file://')) return true
+  if (rawUrl.startsWith('about:')) return true
+  if (rawUrl.startsWith('data:')) return true
+  if (rawUrl.startsWith('blob:')) return true
+  if (rawUrl.startsWith('devtools://')) return true
+  const devUrl = process.env.ELECTRON_RENDERER_URL
+  if (devUrl && rawUrl.startsWith(devUrl)) return true
+  return false
+}
+
+function applyContentSecurityPolicy(): void {
+  const devUrl = process.env.ELECTRON_RENDERER_URL
+  const scriptExtra = devUrl ? `'unsafe-inline' ${devUrl}` : "'unsafe-inline'"
+  const policy = [
+    "default-src 'self'",
+    `script-src 'self' ${scriptExtra}`,
+    "style-src 'self' 'unsafe-inline'",
+    // 邮件正文图片由 iframe 自己的 CSP（meta）控制，顶层放开 http(s) 才能让“显示图片”生效
+    "img-src 'self' data: blob: https: http:",
+    "font-src 'self' data:",
+    "media-src 'self' data: blob:",
+    "frame-src 'self' data: blob:",
+    `connect-src 'self' ${devUrl || ''} ws: http://127.0.0.1:* https://127.0.0.1:*`.trim(),
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'"
+  ].join('; ')
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [policy]
+      }
+    })
+  })
+}
+
 function createWindow(): BrowserWindow {
   const isMac = process.platform === 'darwin'
   const iconPath = resolveAppIconPath()
@@ -94,9 +161,10 @@ function createWindow(): BrowserWindow {
       : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      webSecurity: true
     }
   })
 
@@ -105,10 +173,29 @@ function createWindow(): BrowserWindow {
   })
 
   win.webContents.setWindowOpenHandler((details) => {
-    if (details.url.startsWith('http://') || details.url.startsWith('https://')) {
-      shell.openExternal(details.url)
-    }
+    openExternalSafely(details.url)
     return { action: 'deny' }
+  })
+
+  // 邮件正文里的链接不允许在应用内导航：一律交给系统浏览器
+  // （will-frame-navigate 在部分 Electron 版本的类型定义里缺失，这里按运行时签名处理）
+  const webContents = win.webContents as unknown as {
+    on(event: string, listener: (...args: unknown[]) => void): void
+  }
+  webContents.on('will-frame-navigate', (...args: unknown[]) => {
+    const event = args[0] as { preventDefault?: () => void } | undefined
+    const details = args[1] as { url?: string } | string | undefined
+    const target = typeof details === 'string' ? details : details?.url
+    if (!target) return
+    if (isInternalUrl(target)) return
+    event?.preventDefault?.()
+    openExternalSafely(target)
+  })
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isInternalUrl(url)) return
+    event.preventDefault()
+    openExternalSafely(url)
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -119,6 +206,20 @@ function createWindow(): BrowserWindow {
 
   return win
 }
+
+// 主进程未捕获异常时先落盘，尽量不丢用户操作
+process.on('uncaughtException', (err) => {
+  console.error('[main] uncaught exception', err)
+  try {
+    dbService?.flush()
+  } catch {
+    // ignore
+  }
+})
+
+process.on('unhandledRejection', (err) => {
+  console.error('[main] unhandled rejection', err)
+})
 
 app.whenReady().then(async () => {
   app.setName('喵邮')
@@ -139,6 +240,7 @@ app.whenReady().then(async () => {
     })
   }
   createMenu()
+  applyContentSecurityPolicy()
 
   dbService = new DatabaseService()
   await dbService.init()
@@ -160,7 +262,8 @@ app.whenReady().then(async () => {
   }
 
   mainWindow = createWindow()
-  const checkReport = () => {
+
+  const checkReport = (): void => {
     const report = dbService?.takeDueReport()
     if (report && Notification.isSupported()) {
       new Notification({
@@ -172,6 +275,7 @@ app.whenReady().then(async () => {
   checkReport()
   const timer = setInterval(checkReport, 30_000)
   powerMonitor.on('resume', checkReport)
+
   app.once('before-quit', () => {
     clearInterval(timer)
     powerMonitor.off('resume', checkReport)
@@ -184,10 +288,29 @@ app.whenReady().then(async () => {
   })
 })
 
+// 退出前同步落盘；MCP 服务的关闭不阻塞退出流程，避免用户点退出后应用卡住
 app.on('before-quit', () => {
-  dbService?.flush()
-  mcpService?.stop().catch(() => {})
+  if (shuttingDown) return
+  shuttingDown = true
+  try {
+    dbService?.flush()
+  } catch {
+    // ignore
+  }
+  void mcpService?.stop().catch(() => {})
 })
+
+// 异常退出前尽可能落盘
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => {
+    try {
+      dbService?.flush()
+    } catch {
+      // ignore
+    }
+    process.exit(0)
+  })
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

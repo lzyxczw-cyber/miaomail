@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useState } from 'react'
 import {
   Inbox,
   Star,
@@ -12,14 +12,17 @@ import {
   Cpu,
   MessageSquareText,
   Reply,
-  Mail
+  Mail,
+  Trash2,
+  Pencil,
+  MoreHorizontal
 } from 'lucide-react'
 import type { Account, AiCategory, FolderCounts, McpStatus } from '@shared/types'
 import { AI_CATEGORY_META } from '@shared/presets'
 import appIcon from '../assets/icon.png'
 
 export type NavView =
-  | { type: 'folder'; folder: 'inbox' | 'starred' | 'archive' | 'sent' | 'drafts' | 'spam' }
+  | { type: 'folder'; folder: 'inbox' | 'starred' | 'archive' | 'sent' | 'drafts' | 'spam' | 'trash' }
   | { type: 'needsReply' }
   | { type: 'category'; category: AiCategory }
 
@@ -33,6 +36,8 @@ interface SidebarProps {
   mcpStatus: McpStatus | null
   onCompose: () => void
   onAddAccount: () => void
+  onEditAccount: (account: Account) => void
+  onDeleteAccount: (account: Account) => Promise<void>
   onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp' | 'report') => void
   onOpenChat: () => void
 }
@@ -47,9 +52,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mcpStatus,
   onCompose,
   onAddAccount,
+  onEditAccount,
+  onDeleteAccount,
   onOpenSettings,
   onOpenChat
 }) => {
+  const [menuFor, setMenuFor] = useState<string | null>(null)
+
   const isNavActive = (target: NavView): boolean => {
     if (nav.type !== target.type) return false
     if (nav.type === 'folder' && target.type === 'folder') return nav.folder === target.folder
@@ -66,15 +75,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className="w-[228px] shrink-0 h-full flex flex-col border-r border-[var(--separator)] bg-[var(--bg-sidebar)] backdrop-blur-xl">
-      {/* macOS traffic light drag area */}
       <div className="h-[46px] app-drag flex items-center justify-between pl-[76px] pr-3 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
-          <img
-            src={appIcon}
-            alt="喵邮"
-            className="w-5 h-5 shrink-0 rounded-[5px]"
-            draggable={false}
-          />
+          <img src={appIcon} alt="喵邮" className="w-5 h-5 shrink-0 rounded-[5px]" draggable={false} />
           <span className="text-[13px] font-semibold tracking-tight truncate">喵邮</span>
         </div>
         <button
@@ -87,9 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* Scrollable navigation */}
       <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-5">
-        {/* Core Mailboxes */}
         <div className="space-y-0.5">
           <button
             onClick={() => onSelectNav({ type: 'folder', folder: 'inbox' })}
@@ -115,9 +116,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               待回复
             </span>
             {counts.needsReply > 0 && (
-              <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
-                {counts.needsReply}
-              </span>
+              <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">{counts.needsReply}</span>
             )}
           </button>
 
@@ -155,6 +154,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Send className="w-4 h-4 opacity-80" />
               已发送
             </span>
+            {counts.sent > 0 && <span className="text-[11px] text-[var(--label-secondary)]">{counts.sent}</span>}
           </button>
 
           <button
@@ -182,9 +182,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="text-[11px] text-[var(--label-secondary)]">{counts.spam}</span>
             )}
           </button>
+
+          <button
+            onClick={() => onSelectNav({ type: 'folder', folder: 'trash' })}
+            className={`${itemBase} ${isNavActive({ type: 'folder', folder: 'trash' }) ? itemActive : itemInactive}`}
+          >
+            <span className="flex items-center gap-2">
+              <Trash2 className="w-4 h-4 opacity-80" />
+              回收站
+            </span>
+            {counts.trash > 0 && <span className="text-[11px] text-[var(--label-secondary)]">{counts.trash}</span>}
+          </button>
         </div>
 
-        {/* AI Smart Categories */}
         <div>
           <div className="px-2.5 mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--label-secondary)] flex items-center gap-1">
@@ -207,16 +217,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <span className={`w-2 h-2 rounded-full ${meta.dotClass}`} />
                     {meta.label}
                   </span>
-                  {cnt > 0 && (
-                    <span className="text-[11px] text-[var(--label-secondary)]">{cnt}</span>
-                  )}
+                  {cnt > 0 && <span className="text-[11px] text-[var(--label-secondary)]">{cnt}</span>}
                 </button>
               )
             })}
           </div>
         </div>
 
-        {/* Accounts */}
         <div>
           <div className="px-2.5 mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--label-secondary)]">
@@ -241,32 +248,70 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             </button>
             {accounts.map((acc) => (
-              <button
-                key={acc.id}
-                onClick={() => onSelectAccount(acc.id)}
-                className={`${itemBase} ${selectedAccountId === acc.id ? itemActive : itemInactive}`}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      acc.syncStatus === 'error'
-                        ? 'bg-red-500'
-                        : acc.syncStatus === 'syncing'
-                          ? 'bg-amber-400 animate-pulse'
-                          : 'bg-emerald-500'
-                    }`}
-                  />
-                  <span className="truncate" title={acc.email}>
-                    {acc.name || acc.email}
+              <div key={acc.id} className="relative group">
+                <button
+                  onClick={() => {
+                    onSelectAccount(acc.id)
+                    setMenuFor(null)
+                  }}
+                  title={acc.lastError ? `上次同步失败：${acc.lastError}` : acc.email}
+                  className={`${itemBase} pr-8 ${selectedAccountId === acc.id ? itemActive : itemInactive}`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        acc.syncStatus === 'error'
+                          ? 'bg-red-500'
+                          : acc.syncStatus === 'syncing'
+                            ? 'bg-amber-400 animate-pulse'
+                            : 'bg-emerald-500'
+                      }`}
+                    />
+                    <span className="truncate">{acc.name || acc.email}</span>
                   </span>
-                </span>
-              </button>
+                </button>
+                <button
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setMenuFor((prev) => (prev === acc.id ? null : acc.id))
+                  }}
+                  title="账号操作"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--label-secondary)] opacity-0 group-hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/10"
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                </button>
+                {menuFor === acc.id && (
+                  <div className="absolute right-1 top-full z-30 mt-1 w-[136px] rounded-lg border border-[var(--separator)] bg-[var(--bg)] shadow-xl py-1">
+                    <button
+                      onClick={() => {
+                        setMenuFor(null)
+                        onEditAccount(acc)
+                      }}
+                      className="w-full px-2.5 py-1.5 text-left text-[12px] hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-1.5"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      编辑账号
+                    </button>
+                    <button
+                      onClick={async () => {
+                        setMenuFor(null)
+                        if (window.confirm(`删除账号 ${acc.email}？本机缓存的该账号邮件与草稿会一并删除，服务器上的邮件不受影响。`)) {
+                          await onDeleteAccount(acc)
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 text-left text-[12px] text-red-600 dark:text-red-400 hover:bg-red-500/10 flex items-center gap-1.5"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      删除账号
+                    </button>
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         </div>
       </div>
 
-      {/* Bottom Actions: Inbox AI Chat, MCP Status, Settings */}
       <div className="p-2.5 border-t border-[var(--separator)] space-y-1 shrink-0">
         <button
           onClick={onOpenChat}
@@ -282,15 +327,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--label-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
             title="配置本地 MCP 服务供其他 Agent 接入"
           >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                mcpStatus?.running ? 'bg-emerald-500' : 'bg-zinc-400'
-              }`}
-            />
+            <span className={`w-2 h-2 rounded-full shrink-0 ${mcpStatus?.running ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
             <Cpu className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
-              MCP {mcpStatus?.running ? `:${mcpStatus.port}` : '已关闭'}
-            </span>
+            <span className="truncate">MCP {mcpStatus?.running ? `:${mcpStatus.port}` : '已关闭'}</span>
           </button>
 
           <button

@@ -15,19 +15,23 @@ import {
   Trash2,
   Plus
 } from 'lucide-react'
-import type { AiCategory, AiConfig, AiRule, McpStatus } from '@shared/types'
+import type { AiCategory, AiConfig, AiRule, McpActivityLog, McpStatus } from '@shared/types'
 import { AI_CATEGORY_META, AI_PROVIDER_PRESETS } from '@shared/presets'
 
 interface SettingsModalProps {
   initialTab?: 'ai' | 'rules' | 'mcp' | 'report'
   onClose: () => void
   onMcpUpdated: (status: McpStatus) => void
+  notify: (text: string, tone?: 'info' | 'error') => void
+  notifyError: (err: unknown) => void
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'ai',
   onClose,
-  onMcpUpdated
+  onMcpUpdated,
+  notify,
+  notifyError
 }) => {
   const [tab, setTab] = useState<'ai' | 'rules' | 'mcp' | 'report'>(initialTab)
 
@@ -36,37 +40,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [aiTesting, setAiTesting] = useState(false)
   const [aiFeedback, setAiFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [providerChanged, setProviderChanged] = useState(false)
 
   const [models, setModels] = useState<string[]>([])
   const [modelStatus, setModelStatus] = useState('')
   const [loadingModels, setLoadingModels] = useState(false)
   const modelRequest = useRef(0)
-  useEffect(() => {
-    modelRequest.current++
-    setModels([])
-    setModelStatus('')
-    setLoadingModels(false)
-    return () => { modelRequest.current++ }
-  }, [aiCfg?.provider, aiCfg?.baseUrl, apiKeyInput])
-
-  const fetchModels = async () => {
-    if (!aiCfg) return
-    const request = ++modelRequest.current
-    setLoadingModels(true)
-    setModelStatus('')
-    try {
-      const ids = await window.mailAgent.ai.listModels({
-        provider: aiCfg.provider, baseUrl: aiCfg.baseUrl, apiKey: apiKeyInput
-      })
-      if (request !== modelRequest.current) return
-      setModels(ids)
-      setModelStatus(ids.length ? `已获取 ${ids.length} 个模型` : '服务未返回可选模型，可手动填写')
-    } catch (error) {
-      if (request === modelRequest.current) setModelStatus(String(error).replace(/^.*?Error: (?:Error: )?/, ''))
-    } finally {
-      if (request === modelRequest.current) setLoadingModels(false)
-    }
-  }
 
   // Rules state
   const [rules, setRules] = useState<AiRule[]>([])
@@ -78,58 +57,139 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // MCP state
   const [mcp, setMcp] = useState<McpStatus | null>(null)
   const [mcpPort, setMcpPort] = useState(3847)
+  const [mcpError, setMcpError] = useState<string | null>(null)
+  const [busyMcp, setBusyMcp] = useState(false)
   const [agent, setAgent] = useState<'codex' | 'cursor' | 'claude'>('codex')
   const [settingUp, setSettingUp] = useState(false)
   const [setupMessage, setSetupMessage] = useState('')
+  const [mcpLogs, setMcpLogs] = useState<McpActivityLog[]>([])
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    window.mailAgent.ai.getConfig().then((c) => setAiCfg(c)).catch(notifyError)
+    window.mailAgent.rules.list().then((r) => setRules(r)).catch(notifyError)
+    window.mailAgent.mcp
+      .getStatus()
+      .then((s) => {
+        setMcp(s)
+        setMcpPort(s.port)
+        setMcpLogs(s.recentLogs)
+      })
+      .catch(notifyError)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // 设置页打开时实时追加 MCP 调用记录
+  useEffect(() => {
+    const unsub = window.mailAgent.mcp.onActivity((log) => {
+      setMcpLogs((prev) => [log, ...prev].slice(0, 50))
+    })
+    return unsub
+  }, [])
+
+  // Esc 关闭
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  useEffect(() => {
+    modelRequest.current++
+    setModels([])
+    setModelStatus('')
+    setLoadingModels(false)
+    return () => {
+      modelRequest.current++
+    }
+  }, [aiCfg?.provider, aiCfg?.baseUrl, apiKeyInput])
+
+  const fetchModels = async () => {
+    if (!aiCfg) return
+    const request = ++modelRequest.current
+    setLoadingModels(true)
+    setModelStatus('')
+    try {
+      const ids = await window.mailAgent.ai.listModels({
+        provider: aiCfg.provider,
+        baseUrl: aiCfg.baseUrl,
+        apiKey: apiKeyInput
+      })
+      if (request !== modelRequest.current) return
+      setModels(ids)
+      setModelStatus(ids.length ? `已获取 ${ids.length} 个模型` : '服务未返回可选模型，可手动填写')
+    } catch (error) {
+      if (request === modelRequest.current) setModelStatus(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (request === modelRequest.current) setLoadingModels(false)
+    }
+  }
+
   const setupAgent = async (action: 'install' | 'share' | 'copy') => {
     setSettingUp(true)
     setSetupMessage('')
     try {
       await window.mailAgent.mcp.configureAgent(agent, action)
-      setSetupMessage({ install: '已配置，请重新加载目标客户端。', share: '请选择接收配置指令的应用。', copy: '已复制，可粘贴到本机 Agent 的对话中。' }[action])
+      setSetupMessage(
+        { install: '已配置，请重新加载目标客户端。', share: '请选择接收配置指令的应用。', copy: '已复制，可粘贴到本机 Agent 的对话中。' }[
+          action
+        ]
+      )
     } catch (err) {
-      setSetupMessage(String(err).replace(/^.*?Error: (?:Error: )?/, ''))
-    } finally { setSettingUp(false) }
+      setSetupMessage(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSettingUp(false)
+    }
   }
-  const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
-  useEffect(() => {
-    window.mailAgent.ai.getConfig().then((c) => setAiCfg(c))
-    window.mailAgent.rules.list().then((r) => setRules(r))
-    window.mailAgent.mcp.getStatus().then((s) => {
-      setMcp(s)
-      setMcpPort(s.port)
-    })
-  }, [])
-
-  const copyText = (key: string, text: string) => {
-    navigator.clipboard.writeText(text)
-    setCopiedKey(key)
-    setTimeout(() => setCopiedKey(null), 1800)
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedKey(key)
+      window.setTimeout(() => setCopiedKey(null), 1800)
+    } catch (err) {
+      notifyError(err)
+    }
   }
 
   const handleApplyAiPreset = (presetId: string) => {
-    const p = AI_PROVIDER_PRESETS.find((item) => item.id === presetId)
-    if (!p || !aiCfg) return
+    const preset = AI_PROVIDER_PRESETS.find((item) => item.id === presetId)
+    if (!preset || !aiCfg) return
+    if (aiCfg.hasApiKey && (preset.provider !== aiCfg.provider || preset.baseUrl !== aiCfg.baseUrl)) {
+      setProviderChanged(true)
+      setAiFeedback({
+        ok: false,
+        msg: '已切换服务商，原 API Key 不会自动沿用。请填入新服务商的 Key 后再保存/测试，避免把旧 Key 发往新地址。'
+      })
+    }
     setAiCfg({
       ...aiCfg,
-      provider: p.provider,
-      baseUrl: p.baseUrl,
-      model: p.defaultModel,
-      fastModel: p.defaultFastModel
+      provider: preset.provider,
+      baseUrl: preset.baseUrl,
+      model: preset.defaultModel,
+      fastModel: preset.defaultFastModel
     })
-    setAiFeedback(null)
   }
 
   const handleSaveAi = async () => {
     if (!aiCfg) return
-    const saved = await window.mailAgent.ai.saveConfig({
-      ...aiCfg,
-      apiKey: apiKeyInput.trim() || undefined
-    })
-    setAiCfg(saved)
-    setApiKeyInput('')
-    setAiFeedback({ ok: true, msg: 'AI 配置已加密保存至本机钥匙串。' })
+    try {
+      const saved = await window.mailAgent.ai.saveConfig({
+        ...aiCfg,
+        apiKey: apiKeyInput.trim() || undefined
+      })
+      setAiCfg(saved)
+      setApiKeyInput('')
+      setProviderChanged(false)
+      setAiFeedback({ ok: true, msg: 'AI 配置已加密保存至本机钥匙串。' })
+    } catch (err) {
+      setAiFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
+    }
   }
 
   const handleTestAi = async () => {
@@ -141,56 +201,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ...aiCfg,
         apiKey: apiKeyInput.trim() || undefined
       })
-      if (res.ok) {
-        setAiFeedback({ ok: true, msg: `连接成功！模型回复：${res.reply}` })
-      } else {
-        setAiFeedback({ ok: false, msg: res.error || '测试失败' })
-      }
+      if (res.ok) setAiFeedback({ ok: true, msg: `连接成功！模型回复：${res.reply || '（空）'}` })
+      else setAiFeedback({ ok: false, msg: res.error || '测试失败' })
+    } catch (err) {
+      setAiFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
     } finally {
       setAiTesting(false)
     }
   }
 
-  const handleAddRule = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleAddRule = async (event: React.FormEvent) => {
+    event.preventDefault()
     if (!newRuleName.trim() || !newRuleInstruction.trim()) return
-    await window.mailAgent.rules.save({
-      name: newRuleName.trim(),
-      instruction: newRuleInstruction.trim(),
-      action: newRuleAction,
-      targetCategory: newRuleAction === 'categorize' ? newRuleCategory : null,
-      enabled: true
-    })
-    setNewRuleName('')
-    setNewRuleInstruction('')
-    setRules(await window.mailAgent.rules.list())
+    try {
+      await window.mailAgent.rules.save({
+        name: newRuleName.trim(),
+        instruction: newRuleInstruction.trim(),
+        action: newRuleAction,
+        targetCategory: newRuleAction === 'categorize' ? newRuleCategory : null,
+        enabled: true
+      })
+      setNewRuleName('')
+      setNewRuleInstruction('')
+      setRules(await window.mailAgent.rules.list())
+    } catch (err) {
+      notifyError(err)
+    }
   }
 
   const handleToggleRule = async (rule: AiRule) => {
-    await window.mailAgent.rules.save({ ...rule, enabled: !rule.enabled })
-    setRules(await window.mailAgent.rules.list())
+    try {
+      await window.mailAgent.rules.save({ ...rule, enabled: !rule.enabled })
+      setRules(await window.mailAgent.rules.list())
+    } catch (err) {
+      notifyError(err)
+    }
   }
 
   const handleDeleteRule = async (id: string) => {
-    await window.mailAgent.rules.delete(id)
-    setRules(await window.mailAgent.rules.list())
+    try {
+      await window.mailAgent.rules.delete(id)
+      setRules(await window.mailAgent.rules.list())
+    } catch (err) {
+      notifyError(err)
+    }
   }
 
-  const handleUpdateMcp = async (patch: {
-    enabled?: boolean
-    port?: number
-    allowSendEmail?: boolean
-  }) => {
-    const status = await window.mailAgent.mcp.updateConfig(patch)
-    setMcp(status)
-    setMcpPort(status.port)
-    onMcpUpdated(status)
+  const handleUpdateMcp = async (patch: { enabled?: boolean; port?: number; allowSendEmail?: boolean }) => {
+    setBusyMcp(true)
+    setMcpError(null)
+    try {
+      const status = await window.mailAgent.mcp.updateConfig(patch)
+      setMcp(status)
+      setMcpPort(status.port)
+      onMcpUpdated(status)
+      setMcpLogs(status.recentLogs)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setMcpError(message)
+      notify(message, 'error')
+      // 失败后重新读取真实状态，避免界面显示与实际不一致
+      try {
+        const status = await window.mailAgent.mcp.getStatus()
+        setMcp(status)
+        setMcpPort(status.port)
+        onMcpUpdated(status)
+      } catch {
+        // ignore
+      }
+    } finally {
+      setBusyMcp(false)
+    }
   }
 
   const handleRotateToken = async () => {
-    const status = await window.mailAgent.mcp.rotateToken()
-    setMcp(status)
-    onMcpUpdated(status)
+    if (!window.confirm('重置后旧的 Token 会立即失效，已配置的 Agent 需要更新配置。继续吗？')) return
+    setBusyMcp(true)
+    setMcpError(null)
+    try {
+      const status = await window.mailAgent.mcp.rotateToken()
+      setMcp(status)
+      onMcpUpdated(status)
+      notify('Token 已重置，请更新已连接的 Agent 配置')
+    } catch (err) {
+      notifyError(err)
+    } finally {
+      setBusyMcp(false)
+    }
   }
 
   const httpConfigSnippet = mcp
@@ -199,9 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           mcpServers: {
             miaomail: {
               url: mcp.endpointUrl,
-              headers: {
-                Authorization: `Bearer ${mcp.token}`
-              }
+              headers: { Authorization: `Bearer ${mcp.token}` }
             }
           }
         },
@@ -230,14 +325,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     : ''
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
       <div className="w-full max-w-[700px] h-[82vh] rounded-2xl bg-[var(--bg)] border border-[var(--separator)] shadow-2xl overflow-hidden flex flex-col">
-        {/* Header + Tabs */}
         <div className="px-5 pt-3.5 pb-0 border-b border-[var(--separator)] shrink-0">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-[15px] font-semibold">设置与 Agent 互联</h3>
             <button
               onClick={onClose}
+              aria-label="关闭设置"
               className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[var(--label-secondary)]"
             >
               <X className="w-4 h-4" />
@@ -249,13 +349,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               { id: 'rules', label: '智能分拣规则', icon: ListChecks },
               { id: 'report', label: '邮件简报', icon: Clock },
               { id: 'mcp', label: 'MCP 服务 (Agent 互联)', icon: Cpu }
-            ].map((t) => {
-              const Icon = t.icon
-              const active = tab === t.id
+            ].map((item) => {
+              const Icon = item.icon
+              const active = tab === item.id
               return (
                 <button
-                  key={t.id}
-                  onClick={() => setTab(t.id as 'ai' | 'rules' | 'mcp' | 'report')}
+                  key={item.id}
+                  onClick={() => setTab(item.id as 'ai' | 'rules' | 'mcp' | 'report')}
                   className={`inline-flex items-center gap-1.5 pb-2.5 text-[13px] font-medium border-b-2 transition-colors ${
                     active
                       ? 'border-[var(--tint)] text-[var(--tint-text)]'
@@ -263,14 +363,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
-                  {t.label}
+                  {item.label}
                 </button>
               )
             })}
           </div>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
           {tab === 'report' && <ReportSettings />}
           {tab === 'ai' && aiCfg && (
@@ -278,18 +377,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <label className="block text-[12px] font-medium mb-1.5">快速选择模型服务商</label>
                 <div className="grid grid-cols-4 gap-1.5">
-                  {AI_PROVIDER_PRESETS.map((p) => (
+                  {AI_PROVIDER_PRESETS.map((preset) => (
                     <button
-                      key={p.id}
+                      key={preset.id}
                       type="button"
-                      onClick={() => handleApplyAiPreset(p.id)}
+                      onClick={() => handleApplyAiPreset(preset.id)}
                       className={`px-2.5 py-1.5 rounded-lg text-[12px] border text-left transition-colors ${
-                        aiCfg.baseUrl === p.baseUrl && aiCfg.provider === p.provider
+                        aiCfg.baseUrl === preset.baseUrl && aiCfg.provider === preset.provider
                           ? 'border-[var(--tint)] bg-[var(--tint-soft)] text-[var(--tint-text)] font-medium'
                           : 'border-[var(--separator)] hover:bg-[var(--bg-secondary)]'
                       }`}
                     >
-                      {p.label}
+                      {preset.label}
                     </button>
                   ))}
                 </div>
@@ -300,9 +399,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <label className="block text-[12px] font-medium mb-1">接口协议</label>
                   <select
                     value={aiCfg.provider}
-                    onChange={(e) =>
-                      setAiCfg({ ...aiCfg, provider: e.target.value as AiConfig['provider'] })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value as AiConfig['provider']
+                      if (aiCfg.hasApiKey && next !== aiCfg.provider) setProviderChanged(true)
+                      setAiCfg({ ...aiCfg, provider: next })
+                    }}
                     className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
                   >
                     <option value="openai-compatible">OpenAI 兼容接口</option>
@@ -315,7 +416,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <input
                     type="text"
                     value={aiCfg.baseUrl}
-                    onChange={(e) => setAiCfg({ ...aiCfg, baseUrl: e.target.value })}
+                    onChange={(e) => {
+                      if (aiCfg.hasApiKey && e.target.value !== aiCfg.baseUrl) setProviderChanged(true)
+                      setAiCfg({ ...aiCfg, baseUrl: e.target.value })
+                    }}
                     placeholder="https://api.deepseek.com/v1"
                     className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
                   />
@@ -326,42 +430,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <label className="block text-[12px] font-medium mb-1">
                   API Key{' '}
                   {aiCfg.hasApiKey && (
-                    <span className="text-emerald-600 dark:text-emerald-400 font-normal">
-                      （已加密保存，留空则保持不变）
-                    </span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-normal">（已加密保存，留空则保持不变）</span>
                   )}
                 </label>
                 <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder={aiCfg.hasApiKey ? '••••••••••••••••' : 'sk-...（本地 Ollama 可留空）'}
-                  className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
-                />
-                <button type="button" onClick={fetchModels} disabled={loadingModels}
-                  className="shrink-0 px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]">
-                  {loadingModels ? '获取中…' : '获取模型'}
-                </button>
+                  <input
+                    type="password"
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    placeholder={aiCfg.hasApiKey ? '••••••••••••••••' : 'sk-...（本地 Ollama 可留空）'}
+                    className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={fetchModels}
+                    disabled={loadingModels}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
+                  >
+                    {loadingModels ? '获取中…' : '获取模型'}
+                  </button>
                 </div>
-                <p role="status" className="text-xs text-[var(--label-secondary)]">{modelStatus}</p>
+                <p role="status" className="text-xs text-[var(--label-secondary)]">
+                  {modelStatus}
+                </p>
+                {providerChanged && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    切换服务商/地址后请重新填写 API Key，否则测试连接会被拒绝。
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                {(['model', 'fastModel'] as const).map(field => {
+                {(['model', 'fastModel'] as const).map((field) => {
                   const label = field === 'model' ? '主力模型（写作 / 问答）' : '轻量模型（自动分类 / 摘要）'
-                  const style = 'w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]'
-                  return <div key={field} className="space-y-1">
-                    <label htmlFor={field} className="block text-[12px] font-medium">{label}</label>
-                    {models.length > 0 && <select aria-label={label + '列表'} className={style}
-                      value={models.includes(aiCfg[field]) ? aiCfg[field] : ''}
-                      onChange={e => setAiCfg({ ...aiCfg, [field]: e.target.value })}>
-                      <option value="" disabled>从列表选择</option>
-                      {models.map(id => <option key={id} value={id}>{id}</option>)}
-                    </select>}
-                    <input id={field} type="text" value={aiCfg[field]} className={style}
-                      onChange={e => setAiCfg({ ...aiCfg, [field]: e.target.value })} />
-                  </div>
+                  const style =
+                    'w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]'
+                  return (
+                    <div key={field} className="space-y-1">
+                      <label htmlFor={field} className="block text-[12px] font-medium">
+                        {label}
+                      </label>
+                      {models.length > 0 && (
+                        <select
+                          aria-label={label + '列表'}
+                          className={style}
+                          value={models.includes(aiCfg[field]) ? aiCfg[field] : ''}
+                          onChange={(e) => setAiCfg({ ...aiCfg, [field]: e.target.value })}
+                        >
+                          <option value="" disabled>
+                            从列表选择
+                          </option>
+                          {models.map((id) => (
+                            <option key={id} value={id}>
+                              {id}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <input
+                        id={field}
+                        type="text"
+                        value={aiCfg[field]}
+                        className={style}
+                        onChange={(e) => setAiCfg({ ...aiCfg, [field]: e.target.value })}
+                      />
+                    </div>
+                  )
                 })}
               </div>
 
@@ -388,7 +522,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ) : (
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   )}
-                  <span>{aiFeedback.msg}</span>
+                  <span className="break-words">{aiFeedback.msg}</span>
                 </div>
               )}
 
@@ -448,9 +582,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onChange={(e) => setNewRuleCategory(e.target.value as AiCategory)}
                         className="px-2 py-1.5 rounded-lg bg-[var(--bg)] border border-[var(--separator)] text-[12px]"
                       >
-                        {Object.entries(AI_CATEGORY_META).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {v.label}
+                        {Object.entries(AI_CATEGORY_META).map(([key, meta]) => (
+                          <option key={key} value={key}>
+                            {meta.label}
                           </option>
                         ))}
                       </select>
@@ -477,40 +611,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="space-y-2">
                 {rules.length === 0 ? (
-                  <div className="text-center py-6 text-[12px] text-[var(--label-secondary)]">
-                    暂无自定义规则
-                  </div>
+                  <div className="text-center py-6 text-[12px] text-[var(--label-secondary)]">暂无自定义规则</div>
                 ) : (
-                  rules.map((r) => (
+                  rules.map((rule) => (
                     <div
-                      key={r.id}
+                      key={rule.id}
                       className="flex items-center justify-between p-3 rounded-xl border border-[var(--separator)]"
                     >
                       <div className="min-w-0 pr-3">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium text-[13px]">{r.name}</span>
+                          <span className="font-medium text-[13px]">{rule.name}</span>
                           <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--label-secondary)]">
-                            {r.action === 'archive'
+                            {rule.action === 'archive'
                               ? '自动归档'
-                              : r.action === 'star'
+                              : rule.action === 'star'
                                 ? '加星标'
-                                : r.action === 'mark_read'
+                                : rule.action === 'mark_read'
                                   ? '标为已读'
-                                  : `归类：${r.targetCategory ? AI_CATEGORY_META[r.targetCategory].label : ''}`}
+                                  : `归类：${rule.targetCategory ? AI_CATEGORY_META[rule.targetCategory].label : ''}`}
                           </span>
                         </div>
-                        <p className="text-[12px] text-[var(--label-secondary)] mt-0.5 truncate">
-                          {r.instruction}
-                        </p>
+                        <p className="text-[12px] text-[var(--label-secondary)] mt-0.5 truncate">{rule.instruction}</p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <input
-                          type="checkbox"
-                          checked={r.enabled}
-                          onChange={() => handleToggleRule(r)}
-                        />
+                        <input type="checkbox" checked={rule.enabled} onChange={() => handleToggleRule(rule)} />
                         <button
-                          onClick={() => handleDeleteRule(r.id)}
+                          onClick={() => handleDeleteRule(rule.id)}
+                          title="删除规则"
                           className="p-1 text-[var(--label-secondary)] hover:text-red-500"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -528,12 +655,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] flex items-center justify-between">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full ${mcp.running ? 'bg-emerald-500' : 'bg-zinc-400'}`}
-                    />
-                    <span className="font-semibold text-[13px]">
-                      本地 MCP Server {mcp.running ? '运行中' : '已停止'}
-                    </span>
+                    <span className={`w-2.5 h-2.5 rounded-full ${mcp.running ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+                    <span className="font-semibold text-[13px]">本地 MCP Server {mcp.running ? '运行中' : '已停止'}</span>
                   </div>
                   <p className="text-[12px] text-[var(--label-secondary)] mt-0.5">
                     仅监听本机回环地址 <code className="font-mono">{mcp.endpointUrl}</code>，供其他 AI Agent 安全读取与协同处理邮件。
@@ -541,29 +664,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <button
                   onClick={() => handleUpdateMcp({ enabled: !mcp.running })}
-                  className={`px-3 py-1.5 rounded-lg text-[12px] font-medium ${
+                  disabled={busyMcp}
+                  className={`px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50 ${
                     mcp.running
                       ? 'bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/15'
                       : 'bg-emerald-600 text-white hover:bg-emerald-700'
                   }`}
                 >
-                  {mcp.running ? '停止服务' : '启动服务'}
+                  {busyMcp ? '处理中…' : mcp.running ? '停止服务' : '启动服务'}
                 </button>
               </div>
 
+              {(mcpError || (mcp.lastError && !mcp.running)) && (
+                <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 text-[12px]">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="break-words">
+                    {mcpError ||
+                      `服务未能启动：${mcp.lastError}（端口可能被其它程序占用，换一个端口再试）`}
+                  </span>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[12px] font-medium mb-1">监听端口</label>
+                  <label className="block text-[12px] font-medium mb-1">监听端口（1024–65535）</label>
                   <div className="flex gap-1.5">
                     <input
                       type="number"
+                      min={1024}
+                      max={65535}
                       value={mcpPort}
                       onChange={(e) => setMcpPort(Number(e.target.value))}
                       className="flex-1 px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[12px]"
                     />
                     <button
                       onClick={() => handleUpdateMcp({ port: mcpPort })}
-                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10 text-[12px]"
+                      disabled={busyMcp}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10 text-[12px] disabled:opacity-50"
                     >
                       应用
                     </button>
@@ -580,8 +717,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                     <button
                       onClick={handleRotateToken}
+                      disabled={busyMcp}
                       title="重置 Token"
-                      className="p-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10"
+                      className="p-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                     </button>
@@ -599,30 +737,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <input
                   type="checkbox"
                   checked={mcp.allowSendEmail}
+                  disabled={busyMcp}
                   onChange={(e) => handleUpdateMcp({ allowSendEmail: e.target.checked })}
                 />
               </label>
 
               <section className="p-3 rounded-xl border border-[var(--separator)] space-y-2">
-                <label htmlFor="agent-client" className="block text-[13px] font-medium">连接本机 Agent</label>
+                <label htmlFor="agent-client" className="block text-[13px] font-medium">
+                  连接本机 Agent
+                </label>
                 <div className="flex items-center flex-wrap gap-2 text-[12px]">
-                  <select id="agent-client" value={agent} disabled={settingUp} onChange={e => {
-                    setAgent(e.target.value as typeof agent)
-                    setSetupMessage('')
-                  }} className="px-2 py-1.5 rounded-lg bg-[var(--bg-secondary)]">
-                    <option value="codex">Codex</option><option value="cursor">Cursor</option><option value="claude">Claude Desktop</option>
+                  <select
+                    id="agent-client"
+                    value={agent}
+                    disabled={settingUp}
+                    onChange={(e) => {
+                      setAgent(e.target.value as typeof agent)
+                      setSetupMessage('')
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-[var(--bg-secondary)]"
+                  >
+                    <option value="codex">Codex</option>
+                    <option value="cursor">Cursor</option>
+                    <option value="claude">Claude Desktop</option>
                   </select>
-                  <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('install')}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white disabled:opacity-40">一键配置</button>
-                  <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('share')}
-                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline">发送给 Agent…</button>
-                  <button disabled={settingUp || !mcp.running} onClick={() => setupAgent('copy')}
-                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline">复制配置指令</button>
+                  <button
+                    disabled={settingUp || !mcp.running}
+                    onClick={() => setupAgent('install')}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white disabled:opacity-40"
+                  >
+                    一键配置
+                  </button>
+                  <button
+                    disabled={settingUp || !mcp.running}
+                    onClick={() => setupAgent('share')}
+                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline"
+                  >
+                    发送给 Agent…
+                  </button>
+                  <button
+                    disabled={settingUp || !mcp.running}
+                    onClick={() => setupAgent('copy')}
+                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline"
+                  >
+                    复制配置指令
+                  </button>
                 </div>
-                {setupMessage && <p role="status" className="text-[12px]">{setupMessage}</p>}
+                {setupMessage && (
+                  <p role="status" className="text-[12px]">
+                    {setupMessage}
+                  </p>
+                )}
               </section>
 
-              {/* Config Snippets */}
               <div className="space-y-3">
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -661,16 +828,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Recent MCP Activity */}
               <div>
                 <div className="text-[12px] font-medium mb-1.5">最近外部 Agent 调用记录</div>
-                {mcp.recentLogs.length === 0 ? (
+                {mcpLogs.length === 0 ? (
                   <div className="text-[12px] text-[var(--label-secondary)] p-3 rounded-xl bg-[var(--bg-secondary)]">
                     暂无调用记录。其他 Agent 接入后，每次搜索、读取或创建草稿都会实时显示在这里。
                   </div>
                 ) : (
                   <div className="space-y-1 max-h-40 overflow-y-auto">
-                    {mcp.recentLogs.map((log) => (
+                    {mcpLogs.map((log) => (
                       <div
                         key={log.id}
                         className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] text-[11px]"

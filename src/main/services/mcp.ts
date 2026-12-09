@@ -5,9 +5,29 @@ import { app } from 'electron'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
-import type { AiCategory, McpActivityLog, McpStatus } from '@shared/types'
+import type { AiCategory, McpActivityLog, McpConfig, McpStatus } from '@shared/types'
 import type { DatabaseService } from './db'
 import type { MailService } from './mail'
+import { toLikePattern } from './text'
+
+const MAX_BODY_BYTES = 1024 * 1024
+const MAX_LOG_ENTRIES = 200
+
+export function isValidPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1024 && port <= 65535
+}
+
+function tokenEquals(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false
+  const a = Buffer.from(provided)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length) {
+    // 仍然做一次比较，避免长度差异过于明显地提前返回
+    crypto.timingSafeEqual(b, b)
+    return false
+  }
+  return crypto.timingSafeEqual(a, b)
+}
 
 export class LocalMcpService {
   private server: http.Server | null = null
@@ -15,6 +35,7 @@ export class LocalMcpService {
   private activePort = 3847
   private recentLogs: McpActivityLog[] = []
   private onActivity?: (log: McpActivityLog) => void
+  private lastError: string | null = null
 
   constructor(
     private db: DatabaseService,
@@ -32,7 +53,8 @@ export class LocalMcpService {
       summary,
       status
     }
-    this.recentLogs = [entry, ...this.recentLogs].slice(0, 30)
+    this.recentLogs = [entry, ...this.recentLogs].slice(0, MAX_LOG_ENTRIES)
+    this.db.logAction('mcp', tool, '', summary)
     this.onActivity?.(entry)
   }
 
@@ -53,8 +75,13 @@ export class LocalMcpService {
       token: config.token,
       allowSendEmail: config.allowSendEmail,
       bridgeScriptPath: this.getBridgeScriptPath(),
-      recentLogs: this.recentLogs
+      recentLogs: this.recentLogs,
+      lastError: this.lastError
     }
+  }
+
+  getLastError(): string | null {
+    return this.lastError
   }
 
   private createMcpServer(): McpServer {
@@ -72,12 +99,7 @@ export class LocalMcpService {
         const counts = this.db.getFolderCounts()
         this.recordLog('list_accounts', `返回 ${accounts.length} 个邮箱账号`)
         return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ accounts, counts }, null, 2)
-            }
-          ]
+          content: [{ type: 'text', text: JSON.stringify({ accounts, counts }, null, 2) }]
         }
       }
     )
@@ -86,32 +108,39 @@ export class LocalMcpService {
       'search_emails',
       'Search locally synced emails by keyword, folder, category, or unread status.',
       {
-        query: z.string().optional().describe('Keyword to search in subject, sender, summary, or body'),
-        folder: z.enum(['inbox', 'starred', 'archive', 'spam', 'sent', 'all']).optional().default('inbox'),
+        query: z.string().optional().describe('Keyword to search in subject, sender, summary, recipients, attachment names or body'),
+        folder: z
+          .enum(['inbox', 'starred', 'archive', 'spam', 'sent', 'trash', 'all'])
+          .optional()
+          .default('inbox'),
         category: z
           .enum(['important', 'work', 'personal', 'finance', 'notification', 'newsletter', 'other'])
           .optional(),
         unreadOnly: z.boolean().optional(),
         needsReply: z.boolean().optional(),
         accountId: z.string().optional(),
-        limit: z.number().int().min(1).max(50).optional().default(15)
+        limit: z.number().int().min(1).max(50).optional().default(15),
+        offset: z.number().int().min(0).max(5000).optional().default(0)
       },
       async (args) => {
-        const emails = this.db.listEmails({
+        const result = this.db.listEmails({
           search: args.query,
           folder: args.folder,
           aiCategory: args.category as AiCategory | undefined,
           unreadOnly: args.unreadOnly,
           needsReply: args.needsReply,
           accountId: args.accountId,
-          limit: args.limit
+          limit: args.limit,
+          offset: args.offset
         })
-        const slim = emails.map((e) => ({
+        const slim = result.emails.map((e) => ({
           id: e.id,
           accountId: e.accountId,
+          folder: e.folder,
           subject: e.subject,
           fromName: e.fromName,
           fromAddress: e.fromAddress,
+          to: e.toAddresses,
           date: e.date,
           isRead: e.isRead,
           isStarred: e.isStarred,
@@ -119,11 +148,18 @@ export class LocalMcpService {
           aiPriority: e.aiPriority,
           aiSummary: e.aiSummary,
           aiNeedsReply: e.aiNeedsReply,
+          hasAttachments: e.hasAttachments,
+          attachments: e.attachments.map((a) => a.filename),
           snippet: e.snippet
         }))
-        this.recordLog('search_emails', `搜索 "${args.query || '*'}"，命中 ${slim.length} 封`)
+        this.recordLog('search_emails', `搜索 "${args.query || '*'}"，命中 ${slim.length} 封（共 ${result.total}）`)
         return {
-          content: [{ type: 'text', text: JSON.stringify(slim, null, 2) }]
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ total: result.total, offset: args.offset, hasMore: result.hasMore, emails: slim }, null, 2)
+            }
+          ]
         }
       }
     )
@@ -152,6 +188,7 @@ export class LocalMcpService {
                 {
                   id: email.id,
                   accountId: email.accountId,
+                  folder: email.folder,
                   subject: email.subject,
                   from: `${email.fromName} <${email.fromAddress}>`,
                   to: email.toAddresses,
@@ -159,7 +196,11 @@ export class LocalMcpService {
                   date: email.date,
                   isRead: email.isRead,
                   isStarred: email.isStarred,
-                  attachments: email.attachments,
+                  attachments: email.attachments.map((a) => ({
+                    filename: a.filename,
+                    contentType: a.contentType,
+                    size: a.size
+                  })),
                   aiCategory: email.aiCategory,
                   aiPriority: email.aiPriority,
                   aiSummary: email.aiSummary,
@@ -183,8 +224,8 @@ export class LocalMcpService {
         limit: z.number().int().min(1).max(30).optional().default(15)
       },
       async ({ limit }) => {
-        const unread = this.db.listEmails({ folder: 'inbox', unreadOnly: true, limit })
-        const needsReply = this.db.listEmails({ folder: 'inbox', needsReply: true, limit: 10 })
+        const unread = this.db.listEmails({ folder: 'inbox', unreadOnly: true, limit }).emails
+        const needsReply = this.db.listEmails({ folder: 'inbox', needsReply: true, limit: 10 }).emails
         const counts = this.db.getFolderCounts()
         this.recordLog('get_inbox_digest', `获取收件箱简报（未读 ${counts.unread} 封）`)
         return {
@@ -224,25 +265,42 @@ export class LocalMcpService {
       'create_draft',
       'Create a safe email draft stored locally in 喵邮 (MiaoMail) for the user to review before sending.',
       {
-        accountId: z.string().optional().describe('Target account ID; defaults to the first configured account'),
+        accountId: z.string().optional().describe('Target account ID; required when more than one account exists'),
         to: z.string().describe('Recipient email address(es)'),
         cc: z.string().optional().default(''),
+        bcc: z.string().optional().default(''),
         subject: z.string(),
         body: z.string(),
         inReplyToEmailId: z.string().optional()
       },
       async (args) => {
-        const accountId = args.accountId || this.db.listAccounts()[0]?.id
-        if (!accountId) {
+        const accounts = this.db.listAccounts()
+        const account = args.accountId
+          ? accounts.find((item) => item.id === args.accountId)
+          : accounts.length === 1
+            ? accounts[0]
+            : null
+        if (!account) {
+          this.recordLog('create_draft', '缺少有效的 accountId', 'error')
           return {
             isError: true,
-            content: [{ type: 'text', text: 'No email account configured in 喵邮 (MiaoMail).' }]
+            content: [
+              {
+                type: 'text',
+                text: args.accountId
+                  ? `Account not found: ${args.accountId}`
+                  : `Multiple accounts configured. Please pass accountId explicitly. Available: ${accounts
+                      .map((item) => `${item.id} (${item.email})`)
+                      .join(', ')}`
+              }
+            ]
           }
         }
         const draft = this.db.saveDraft({
-          accountId,
+          accountId: account.id,
           toAddresses: args.to,
           ccAddresses: args.cc,
+          bccAddresses: args.bcc,
           subject: args.subject,
           body: args.body,
           inReplyToEmailId: args.inReplyToEmailId || null,
@@ -304,16 +362,17 @@ export class LocalMcpService {
       'send_email',
       'Send an email directly via SMTP. Requires allowSendEmail to be explicitly enabled in 喵邮 (MiaoMail) MCP settings.',
       {
-        accountId: z.string().optional(),
+        accountId: z.string().optional().describe('Sender account ID; required when more than one account exists'),
         to: z.string(),
         cc: z.string().optional(),
+        bcc: z.string().optional(),
         subject: z.string(),
         body: z.string()
       },
       async (args) => {
         const cfg = this.db.getMcpConfig()
         if (!cfg.allowSendEmail) {
-          this.recordLog('send_email', `拦截发件请求（未开启允许 MCP 发件）`, 'error')
+          this.recordLog('send_email', '拦截发件请求（未开启允许 MCP 发件）', 'error')
           return {
             isError: true,
             content: [
@@ -324,23 +383,34 @@ export class LocalMcpService {
             ]
           }
         }
-        const accountId = args.accountId || this.db.listAccounts()[0]?.id
-        if (!accountId) {
-          return { isError: true, content: [{ type: 'text', text: 'No account configured' }] }
+        const accounts = this.db.listAccounts()
+        const account = args.accountId
+          ? accounts.find((item) => item.id === args.accountId)
+          : accounts.length === 1
+            ? accounts[0]
+            : null
+        if (!account) {
+          this.recordLog('send_email', '缺少有效的 accountId', 'error')
+          return { isError: true, content: [{ type: 'text', text: 'Account not found or accountId missing' }] }
         }
-        const res = await this.mail.sendEmail(
-          {
-            accountId,
-            to: args.to,
-            cc: args.cc,
-            subject: args.subject,
-            text: args.body
-          },
-          'mcp'
-        )
-        this.recordLog('send_email', `已发送《${args.subject}》→ ${args.to}`)
-        return {
-          content: [{ type: 'text', text: JSON.stringify(res) }]
+        try {
+          const res = await this.mail.sendEmail(
+            {
+              accountId: account.id,
+              to: args.to,
+              cc: args.cc,
+              bcc: args.bcc,
+              subject: args.subject,
+              text: args.body
+            },
+            'mcp'
+          )
+          this.recordLog('send_email', `已发送《${args.subject}》→ ${args.to}`)
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          this.recordLog('send_email', `发送失败：${message}`, 'error')
+          return { isError: true, content: [{ type: 'text', text: `Send failed: ${message}` }] }
         }
       }
     )
@@ -348,22 +418,82 @@ export class LocalMcpService {
     return mcp
   }
 
-  async start(): Promise<McpStatus> {
-    const config = this.db.getMcpConfig()
-    if (!config.enabled) {
-      await this.stop()
-      return this.getStatus()
+  /**
+   * 校验端口 → 先尝试监听成功再持久化，失败时回滚到旧配置并保留错误信息。
+   */
+  async updateConfig(input: Partial<McpConfig>): Promise<McpStatus> {
+    const previous = this.db.getMcpConfig()
+    if (input.port !== undefined && !isValidPort(input.port)) {
+      throw new Error('监听端口必须是 1024–65535 之间的整数')
     }
-    if (this.running && this.activePort === config.port) {
-      return this.getStatus()
+    const next: McpConfig = {
+      enabled: input.enabled ?? previous.enabled,
+      port: input.port ?? previous.port,
+      token: input.token ?? previous.token,
+      allowSendEmail: input.allowSendEmail ?? previous.allowSendEmail
     }
-    await this.stop()
 
-    const server = http.createServer(async (req, res) => {
-      // Only allow localhost CORS / health / MCP endpoint
-      res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1')
+    if (next.port !== previous.port || next.enabled !== previous.enabled) {
+      try {
+        await this.stop()
+        await this.startWith(next)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        this.lastError = message
+        // 回滚：恢复旧配置并尝试用旧端口重新启动
+        try {
+          await this.startWith(previous)
+        } catch {
+          // ignore rollback failure
+        }
+        throw new Error(`MCP 服务启动失败（${message}），已恢复原配置`)
+      }
+    }
+
+    this.db.saveMcpConfig(next)
+    if (next.port !== previous.port || next.enabled !== previous.enabled) {
+      await this.start()
+    }
+    return this.getStatus()
+  }
+
+  private async startWith(config: McpConfig): Promise<void> {
+    await this.stop()
+    if (!config.enabled) return
+    const server = this.buildServer(config)
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        server.removeListener('error', onError)
+        server.removeListener('listening', onListening)
+      }
+      const onError = (err: Error): void => {
+        cleanup()
+        reject(err)
+      }
+      const onListening = (): void => {
+        cleanup()
+        resolve()
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(config.port, '127.0.0.1')
+    })
+    this.server = server
+    this.running = true
+    this.activePort = config.port
+    this.lastError = null
+  }
+
+  private buildServer(config: McpConfig): http.Server {
+    return http.createServer(async (req, res) => {
+      const origin = req.headers.origin
+      if (origin && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin)
+        res.setHeader('Vary', 'Origin')
+      }
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, mcp-session-id')
       res.setHeader('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS')
+      res.setHeader('X-Content-Type-Options', 'nosniff')
 
       if (req.method === 'OPTIONS') {
         res.writeHead(204)
@@ -375,7 +505,7 @@ export class LocalMcpService {
 
       if (urlObj.pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, service: 'miaomail-mcp' }))
+        res.end(JSON.stringify({ ok: true }))
         return
       }
 
@@ -385,15 +515,11 @@ export class LocalMcpService {
         return
       }
 
-      // Bearer token authentication
       const latestConfig = this.db.getMcpConfig()
-      const authHeader = req.headers.authorization || ''
-      const queryToken = urlObj.searchParams.get('token') || ''
-      const providedToken = authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : queryToken.trim()
+      const authHeader = String(req.headers.authorization || '')
+      const providedToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : ''
 
-      if (!providedToken || providedToken !== latestConfig.token) {
+      if (!tokenEquals(providedToken, latestConfig.token)) {
         res.writeHead(401, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'Unauthorized: invalid MCP Bearer token' }))
         return
@@ -401,20 +527,26 @@ export class LocalMcpService {
 
       if (req.method !== 'POST') {
         res.writeHead(405, { 'Content-Type': 'application/json' })
-        res.end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            error: { code: -32000, message: 'Method not allowed. Use POST /mcp.' },
-            id: null
-          })
-        )
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. Use POST /mcp.' }, id: null }))
         return
       }
 
-      // Read JSON body
       const chunks: Buffer[] = []
-      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      let size = 0
+      let tooLarge = false
+      req.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > MAX_BODY_BYTES) {
+          tooLarge = true
+          res.writeHead(413, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32600, message: 'Request body too large' }, id: null }))
+          req.destroy()
+          return
+        }
+        chunks.push(chunk)
+      })
       req.on('end', async () => {
+        if (tooLarge) return
         try {
           const rawBody = Buffer.concat(chunks).toString('utf8')
           const parsedBody = rawBody ? JSON.parse(rawBody) : undefined
@@ -435,29 +567,28 @@ export class LocalMcpService {
           console.error('[mcp] request error:', err)
           if (!res.headersSent) {
             res.writeHead(500, { 'Content-Type': 'application/json' })
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                error: { code: -32603, message: 'Internal MCP server error' },
-                id: null
-              })
-            )
+            res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal MCP server error' }, id: null }))
           }
         }
       })
     })
+  }
 
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(config.port, '127.0.0.1', () => {
-        server.removeListener('error', reject)
-        resolve()
-      })
-    })
-
-    this.server = server
-    this.running = true
-    this.activePort = config.port
+  async start(): Promise<McpStatus> {
+    const config = this.db.getMcpConfig()
+    if (!config.enabled) {
+      await this.stop()
+      return this.getStatus()
+    }
+    if (this.running && this.activePort === config.port) {
+      return this.getStatus()
+    }
+    try {
+      await this.startWith(config)
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err)
+      throw err
+    }
     return this.getStatus()
   }
 
@@ -466,11 +597,19 @@ export class LocalMcpService {
       this.running = false
       return
     }
-    const s = this.server
+    const server = this.server
     this.server = null
     this.running = false
     await new Promise<void>((resolve) => {
-      s.close(() => resolve())
+      server.close(() => resolve())
+      // 已经建立的 keep-alive 连接会阻止 close 回调，最多等待 500ms
+      setTimeout(resolve, 500)
     })
+  }
+
+  rotateToken(): McpStatus {
+    const newToken = crypto.randomBytes(24).toString('hex')
+    this.db.saveMcpConfig({ token: newToken })
+    return this.getStatus()
   }
 }
