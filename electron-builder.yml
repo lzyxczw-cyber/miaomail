@@ -12,6 +12,7 @@ files:
 asarUnpack:
   - scripts/mcp-bridge.mjs
   - scripts/configure-agent.mjs
+afterSign: scripts/adhoc-sign.mjs
 mac:
   icon: build/icon.icns
   category: public.app-category.productivity
@@ -20,9 +21,9 @@ mac:
     - zip
   hardenedRuntime: false
   gatekeeperAssess: false
-  # 本地自用构建使用 ad-hoc 签名：未公证的 Developer ID 签名会被 macOS 的
-  # LaunchServices 直接拒绝启动（spctl: Unnotarized Developer ID）；
-  # 如果要对外分发，请改为正式签名 + notarize，并删除下面这行。
+  # 跳过钥匙串签名，由 afterSign 中的 scripts/adhoc-sign.mjs 执行真正的 ad-hoc（--sign -）签名：
+  # 未公证的 Developer ID 签名会被 macOS LaunchServices 直接拦截，而完全不重签会残留损坏的上游 Electron 签名。
+  # 如要对外正式公证分发，请改为正式签名 + notarize，并移除此行与 afterSign。
   identity: null
 # 关闭 asar 完整性校验的 Electron fuse：
 # 当前 electron-builder 26 + Electron 36 组合在本地打包时写入 Info.plist 的
