@@ -13,7 +13,9 @@ import type {
 import type { DatabaseService, SyncedAccountMeta, SyncedRuleRecord, SyncedTriageRecord } from './db'
 
 const CLOUD_DOCS_ROOT = path.join(os.homedir(), 'Library', 'Mobile Documents', 'com~apple~CloudDocs')
-const SYNC_DIR = path.join(CLOUD_DOCS_ROOT, 'MiaoMail')
+const LEGACY_SYNC_DIR = path.join(CLOUD_DOCS_ROOT, 'MiaoMail')
+const IOS_CONTAINER_DOCS = path.join(os.homedir(), 'Library', 'Mobile Documents', 'iCloud~com~miaomail~ios', 'Documents')
+const SHARED_SYNC_DIR = path.join(IOS_CONTAINER_DOCS, 'MiaoMail')
 
 interface PreferencesEnvelope {
   version: 1
@@ -59,7 +61,32 @@ export class ICloudSyncService {
   }
 
   isAvailable(): boolean {
-    return process.platform === 'darwin' && fs.existsSync(CLOUD_DOCS_ROOT)
+    return process.platform === 'darwin' && (fs.existsSync(IOS_CONTAINER_DOCS) || fs.existsSync(CLOUD_DOCS_ROOT))
+  }
+
+  /**
+   * 优先使用与 iOS 端共享的 `iCloud~com~miaomail~ios/Documents/MiaoMail` 目录；
+   * 首次切换时若旧 `com~apple~CloudDocs/MiaoMail` 有配置且共享目录为空，则自动复制迁移一次。
+   */
+  resolveSyncDir(): string {
+    if (fs.existsSync(IOS_CONTAINER_DOCS)) {
+      fs.mkdirSync(SHARED_SYNC_DIR, { recursive: true })
+      if (fs.existsSync(LEGACY_SYNC_DIR)) {
+        try {
+          const sharedEmpty = fs.readdirSync(SHARED_SYNC_DIR).filter((n) => n.endsWith('.json')).length === 0
+          if (sharedEmpty) {
+            for (const name of fs.readdirSync(LEGACY_SYNC_DIR)) {
+              if (!name.endsWith('.json') || name.startsWith('.tmp-')) continue
+              fs.copyFileSync(path.join(LEGACY_SYNC_DIR, name), path.join(SHARED_SYNC_DIR, name))
+            }
+          }
+        } catch {
+          // 迁移失败不影响继续同步
+        }
+      }
+      return SHARED_SYNC_DIR
+    }
+    return LEGACY_SYNC_DIR
   }
 
   getStatus(): ICloudSyncStatus {
@@ -67,7 +94,7 @@ export class ICloudSyncService {
     return {
       ...config,
       available: this.isAvailable(),
-      syncDir: SYNC_DIR,
+      syncDir: this.resolveSyncDir(),
       lastSyncAt: this.lastSyncAt,
       lastError: this.lastError,
       syncing: this.syncing
@@ -78,8 +105,9 @@ export class ICloudSyncService {
     if (!this.isAvailable()) {
       return { ok: false, error: '当前系统未检测到 iCloud Drive 目录（请在系统设置开启 iCloud 云盘）' }
     }
-    fs.mkdirSync(SYNC_DIR, { recursive: true })
-    const err = await shell.openPath(SYNC_DIR)
+    const dir = this.resolveSyncDir()
+    fs.mkdirSync(dir, { recursive: true })
+    const err = await shell.openPath(dir)
     return err ? { ok: false, error: err } : { ok: true }
   }
 
@@ -88,9 +116,10 @@ export class ICloudSyncService {
     const config = this.db.getICloudSyncConfig()
     if (!config.enabled || !this.isAvailable()) return
 
-    fs.mkdirSync(SYNC_DIR, { recursive: true })
+    const dir = this.resolveSyncDir()
+    fs.mkdirSync(dir, { recursive: true })
     try {
-      this.watcher = fs.watch(SYNC_DIR, (_event, filename) => {
+      this.watcher = fs.watch(dir, (_event, filename) => {
         if (!filename || filename.startsWith('.tmp-')) return
         if (this.watchTimer) clearTimeout(this.watchTimer)
         this.watchTimer = setTimeout(() => {
@@ -165,9 +194,9 @@ export class ICloudSyncService {
     }
   }
 
-  private writeJsonAtomic(filePath: string, data: unknown): void {
-    fs.mkdirSync(SYNC_DIR, { recursive: true })
-    const tmp = path.join(SYNC_DIR, `.tmp-${crypto.randomUUID()}.json`)
+  private writeJsonAtomic(dir: string, filePath: string, data: unknown): void {
+    fs.mkdirSync(dir, { recursive: true })
+    const tmp = path.join(dir, `.tmp-${crypto.randomUUID()}.json`)
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
     fs.renameSync(tmp, filePath)
   }
@@ -193,27 +222,28 @@ export class ICloudSyncService {
 
     this.syncing = true
     try {
-      fs.mkdirSync(SYNC_DIR, { recursive: true })
+      const dir = this.resolveSyncDir()
+      fs.mkdirSync(dir, { recursive: true })
       const pulled = { rules: 0, accounts: 0, triage: 0, preferences: false }
       const pushed = { rules: 0, accounts: 0, triage: 0, preferences: false }
 
       if (cfg.syncPreferences) {
-        const prefRes = this.syncPreferences()
+        const prefRes = this.syncPreferences(dir)
         pulled.preferences = prefRes.pulled
         pushed.preferences = prefRes.pushed
       }
       if (cfg.syncRules) {
-        const rulesRes = this.syncRules()
+        const rulesRes = this.syncRules(dir)
         pulled.rules = rulesRes.pulled
         pushed.rules = rulesRes.pushed
       }
       if (cfg.syncAccountsMeta) {
-        const accRes = this.syncAccountsMeta()
+        const accRes = this.syncAccountsMeta(dir)
         pulled.accounts = accRes.pulled
         pushed.accounts = accRes.pushed
       }
       if (cfg.syncTriage) {
-        const triageRes = this.syncTriage()
+        const triageRes = this.syncTriage(dir)
         pulled.triage = triageRes.pulled
         pushed.triage = triageRes.pushed
       }
@@ -236,8 +266,8 @@ export class ICloudSyncService {
     }
   }
 
-  private syncPreferences(): { pulled: boolean; pushed: boolean } {
-    const file = path.join(SYNC_DIR, 'preferences.json')
+  private syncPreferences(dir: string): { pulled: boolean; pushed: boolean } {
+    const file = path.join(dir, 'preferences.json')
     const localPrefs = this.db.getAppPreferences()
     const localReport = this.db.getReportState()
     const localAi = this.db.getAiConfig(false)
@@ -275,14 +305,14 @@ export class ICloudSyncService {
         }
       }
       this.db.setPreferencesMetaUpdatedAt(nextUpdatedAt)
-      this.writeJsonAtomic(file, envelope)
+      this.writeJsonAtomic(dir, file, envelope)
       return { pulled: false, pushed: true }
     }
     return { pulled: false, pushed: false }
   }
 
-  private syncRules(): { pulled: number; pushed: number } {
-    const file = path.join(SYNC_DIR, 'rules.json')
+  private syncRules(dir: string): { pulled: number; pushed: number } {
+    const file = path.join(dir, 'rules.json')
     const remote = this.readJsonSafe<RulesEnvelope>(file, { version: 1, rules: [] })
     const remoteList = Array.isArray(remote.rules) ? remote.rules : []
     const localList = this.db.listAllRulesForSync()
@@ -306,13 +336,13 @@ export class ICloudSyncService {
       }
     }
     if (pushed > 0 || !fs.existsSync(file)) {
-      this.writeJsonAtomic(file, { version: 1, rules: [...mergedMap.values()] })
+      this.writeJsonAtomic(dir, file, { version: 1, rules: [...mergedMap.values()] })
     }
     return { pulled, pushed }
   }
 
-  private syncAccountsMeta(): { pulled: number; pushed: number } {
-    const file = path.join(SYNC_DIR, 'accounts-meta.json')
+  private syncAccountsMeta(dir: string): { pulled: number; pushed: number } {
+    const file = path.join(dir, 'accounts-meta.json')
     const remote = this.readJsonSafe<AccountsMetaEnvelope>(file, { version: 1, accounts: [] })
     const remoteList = Array.isArray(remote.accounts) ? remote.accounts : []
     const localList = this.db.listAccountMetasForSync()
@@ -337,12 +367,12 @@ export class ICloudSyncService {
       }
     }
     if (pushed > 0 || !fs.existsSync(file)) {
-      this.writeJsonAtomic(file, { version: 1, accounts: [...mergedMap.values()] })
+      this.writeJsonAtomic(dir, file, { version: 1, accounts: [...mergedMap.values()] })
     }
     return { pulled, pushed }
   }
 
-  private syncTriage(): { pulled: number; pushed: number } {
+  private syncTriage(dir: string): { pulled: number; pushed: number } {
     const sixMonthsAgo = new Date()
     sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6)
     const sinceIso = sixMonthsAgo.toISOString()
@@ -357,8 +387,8 @@ export class ICloudSyncService {
     }
 
     const months = new Set<string>(localByMonth.keys())
-    if (fs.existsSync(SYNC_DIR)) {
-      for (const name of fs.readdirSync(SYNC_DIR)) {
+    if (fs.existsSync(dir)) {
+      for (const name of fs.readdirSync(dir)) {
         const match = name.match(/^triage-(\d{4}-\d{2}|other)\.json$/)
         if (match) months.add(match[1])
       }
@@ -367,7 +397,7 @@ export class ICloudSyncService {
     let pulled = 0
     let pushed = 0
     for (const month of months) {
-      const file = path.join(SYNC_DIR, `triage-${month}.json`)
+      const file = path.join(dir, `triage-${month}.json`)
       const remote = this.readJsonSafe<TriageShardEnvelope>(file, { version: 1, month, records: [] })
       const remoteList = Array.isArray(remote.records) ? remote.records : []
 
@@ -390,7 +420,7 @@ export class ICloudSyncService {
         }
       }
       if (shardChanged) {
-        this.writeJsonAtomic(file, { version: 1, month, records: [...merged.values()] })
+        this.writeJsonAtomic(dir, file, { version: 1, month, records: [...merged.values()] })
       }
     }
     return { pulled, pushed }

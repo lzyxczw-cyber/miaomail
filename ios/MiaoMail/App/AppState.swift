@@ -780,6 +780,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     func syncICloudNow(silent: Bool) async {
         do {
             var prefs = preferences
+            var currentAi = aiConfig
             var currentRules = rules
             var currentAccounts = accounts
             var currentEmails = emails
@@ -787,17 +788,20 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             let report = try ICloudSyncService.syncBidirectional(
                 config: icloudConfig,
                 preferences: &prefs,
+                aiConfig: &currentAi,
                 rules: &currentRules,
                 accounts: &currentAccounts,
                 emails: &currentEmails
             )
 
             preferences = prefs
+            aiConfig = currentAi
             rules = currentRules
             accounts = currentAccounts
             emails = currentEmails
 
             store.savePreferences(prefs)
+            store.saveAiConfig(currentAi)
             store.saveRules(currentRules)
             store.saveAccounts(currentAccounts)
             store.saveEmails(currentEmails)

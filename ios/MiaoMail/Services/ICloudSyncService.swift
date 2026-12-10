@@ -1,5 +1,32 @@
 import Foundation
 
+struct SyncedReportConfig: Codable {
+    var enabled: Bool
+    var time: String
+}
+
+struct SyncedAiConfig: Codable {
+    var provider: AiProviderType
+    var baseUrl: String
+    var model: String
+    var fastModel: String
+    var autoTriageOnSync: Bool
+    var maxEmailsPerSync: Int
+}
+
+struct PreferencesEnvelope: Codable {
+    var version: Int
+    var updatedAt: String
+    var appPreferences: AppPreferences
+    var report: SyncedReportConfig?
+    var ai: SyncedAiConfig?
+}
+
+struct RulesEnvelope: Codable {
+    var version: Int
+    var rules: [AiRule]
+}
+
 struct SyncedAccountMeta: Codable {
     var email: String
     var name: String
@@ -15,6 +42,11 @@ struct SyncedAccountMeta: Codable {
     var deletedAt: String?
 }
 
+struct AccountsMetaEnvelope: Codable {
+    var version: Int
+    var accounts: [SyncedAccountMeta]
+}
+
 struct SyncedTriageRecord: Codable {
     var messageId: String
     var date: String
@@ -28,13 +60,19 @@ struct SyncedTriageRecord: Codable {
     var updatedAt: String
 }
 
+struct TriageShardEnvelope: Codable {
+    var version: Int
+    var month: String
+    var records: [SyncedTriageRecord]
+}
+
 enum ICloudSyncService {
-    static let containerId = "iCloud.com.miaomail.app"
+    static let containerId = "iCloud.com.miaomail.ios"
 
     static func resolveSyncDirectory() -> URL? {
-        guard let root = FileManager.default.url(forUbiquityContainerIdentifier: containerId) else {
-            return nil
-        }
+        let root = FileManager.default.url(forUbiquityContainerIdentifier: containerId)
+            ?? FileManager.default.url(forUbiquityContainerIdentifier: nil)
+        guard let root else { return nil }
         let dir = root.appendingPathComponent("Documents/MiaoMail", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -51,9 +89,32 @@ enum ICloudSyncService {
         var pulledPrefs: Bool = false
     }
 
+    private static func coordinatedRead(at url: URL) -> Data? {
+        try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        var resultData: Data?
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
+            resultData = try? Data(contentsOf: readURL)
+        }
+        return resultData ?? (try? Data(contentsOf: url))
+    }
+
+    private static func coordinatedWrite(_ data: Data, to url: URL) {
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { writeURL in
+            try? data.write(to: writeURL, options: .atomic)
+        }
+        if coordError != nil {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
     static func syncBidirectional(
         config: ICloudSyncConfig,
         preferences: inout AppPreferences,
+        aiConfig: inout AiConfig,
         rules: inout [AiRule],
         accounts: inout [Account],
         emails: inout [EmailMessage]
@@ -62,7 +123,7 @@ enum ICloudSyncService {
             throw NSError(
                 domain: "ICloudSync",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "未检测到 iCloud Drive 容器（请在真机登录 iCloud 并开启同步权限）"]
+                userInfo: [NSLocalizedDescriptionKey: "未检测到 iCloud Drive 容器（请在真机登录 Apple ID 并开启 iCloud 云盘）"]
             )
         }
 
@@ -73,25 +134,58 @@ enum ICloudSyncService {
 
         if config.syncPreferences {
             let url = dir.appendingPathComponent("preferences.json")
-            if let data = try? Data(contentsOf: url),
-               let remote = try? decoder.decode(AppPreferences.self, from: data) {
-                let remoteTS = remote.updatedAt ?? ""
+            var remoteReport: SyncedReportConfig?
+            var remoteUpdatedAt = ""
+            if let data = coordinatedRead(at: url),
+               let remote = try? decoder.decode(PreferencesEnvelope.self, from: data) {
+                remoteReport = remote.report
+                remoteUpdatedAt = remote.updatedAt
                 let localTS = preferences.updatedAt ?? ""
-                if remoteTS > localTS {
-                    preferences = remote
+                if remote.updatedAt > localTS {
+                    preferences = remote.appPreferences
+                    preferences.updatedAt = remote.updatedAt
+                    if let ai = remote.ai {
+                        aiConfig.provider = ai.provider
+                        aiConfig.baseUrl = ai.baseUrl
+                        aiConfig.model = ai.model
+                        aiConfig.fastModel = ai.fastModel
+                        aiConfig.autoTriageOnSync = ai.autoTriageOnSync
+                        aiConfig.maxEmailsPerSync = ai.maxEmailsPerSync
+                    }
                     report.pulledPrefs = true
                 }
             }
-            if let encoded = try? encoder.encode(preferences) {
-                try? encoded.write(to: url, options: .atomic)
+
+            let nextUpdated = preferences.updatedAt ?? DateFormatting.nowISO()
+            if remoteUpdatedAt.isEmpty || nextUpdated > remoteUpdatedAt {
+                preferences.updatedAt = nextUpdated
+                let envelope = PreferencesEnvelope(
+                    version: 1,
+                    updatedAt: nextUpdated,
+                    appPreferences: preferences,
+                    report: remoteReport,
+                    ai: SyncedAiConfig(
+                        provider: aiConfig.provider,
+                        baseUrl: aiConfig.baseUrl,
+                        model: aiConfig.model,
+                        fastModel: aiConfig.fastModel,
+                        autoTriageOnSync: aiConfig.autoTriageOnSync,
+                        maxEmailsPerSync: aiConfig.maxEmailsPerSync
+                    )
+                )
+                if let encoded = try? encoder.encode(envelope) {
+                    coordinatedWrite(encoded, to: url)
+                }
             }
         }
 
         if config.syncRules {
             let url = dir.appendingPathComponent("rules.json")
             var mergedById = Dictionary(uniqueKeysWithValues: rules.map { ($0.id, $0) })
-            if let data = try? Data(contentsOf: url),
-               let remoteRules = try? decoder.decode([AiRule].self, from: data) {
+            var remoteRules: [AiRule] = []
+            if let data = coordinatedRead(at: url),
+               let envelope = try? decoder.decode(RulesEnvelope.self, from: data) {
+                remoteRules = envelope.rules
                 for r in remoteRules {
                     let remoteTS = r.updatedAt ?? r.createdAt
                     if let local = mergedById[r.id] {
@@ -107,25 +201,24 @@ enum ICloudSyncService {
                 }
             }
             rules = Array(mergedById.values).sorted { $0.createdAt > $1.createdAt }
-            if let encoded = try? encoder.encode(rules) {
-                try? encoded.write(to: url, options: .atomic)
+            if let encoded = try? encoder.encode(RulesEnvelope(version: 1, rules: rules)) {
+                coordinatedWrite(encoded, to: url)
             }
         }
 
         if config.syncAccountsMeta {
             let url = dir.appendingPathComponent("accounts-meta.json")
             var remoteList: [SyncedAccountMeta] = []
-            if let data = try? Data(contentsOf: url),
-               let decoded = try? decoder.decode([SyncedAccountMeta].self, from: data) {
-                remoteList = decoded
+            if let data = coordinatedRead(at: url),
+               let envelope = try? decoder.decode(AccountsMetaEnvelope.self, from: data) {
+                remoteList = envelope.accounts
             }
 
             for remote in remoteList where remote.deletedAt == nil {
                 if !accounts.contains(where: { $0.email.lowercased() == remote.email.lowercased() && !$0.isDemo }) {
-                    let newId = UUID().uuidString
                     accounts.append(
                         Account(
-                            id: newId,
+                            id: UUID().uuidString,
                             name: remote.name,
                             email: remote.email,
                             provider: remote.provider,
@@ -167,8 +260,8 @@ enum ICloudSyncService {
                         deletedAt: acc.deletedAt
                     )
                 }
-            if let encoded = try? encoder.encode(outMeta) {
-                try? encoded.write(to: url, options: .atomic)
+            if let encoded = try? encoder.encode(AccountsMetaEnvelope(version: 1, accounts: outMeta)) {
+                coordinatedWrite(encoded, to: url)
             }
         }
 
@@ -177,9 +270,9 @@ enum ICloudSyncService {
             for monthKey in shards {
                 let url = dir.appendingPathComponent("triage-\(monthKey).json")
                 var remoteByMsgId: [String: SyncedTriageRecord] = [:]
-                if let data = try? Data(contentsOf: url),
-                   let list = try? decoder.decode([SyncedTriageRecord].self, from: data) {
-                    for item in list {
+                if let data = coordinatedRead(at: url),
+                   let envelope = try? decoder.decode(TriageShardEnvelope.self, from: data) {
+                    for item in envelope.records {
                         remoteByMsgId[item.messageId] = item
                     }
                 }
@@ -231,8 +324,10 @@ enum ICloudSyncService {
                 }
 
                 if !remoteByMsgId.isEmpty,
-                   let encoded = try? encoder.encode(Array(remoteByMsgId.values)) {
-                    try? encoded.write(to: url, options: .atomic)
+                   let encoded = try? encoder.encode(
+                    TriageShardEnvelope(version: 1, month: monthKey, records: Array(remoteByMsgId.values))
+                   ) {
+                    coordinatedWrite(encoded, to: url)
                 }
             }
         }
