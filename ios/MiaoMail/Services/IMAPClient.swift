@@ -174,15 +174,18 @@ final class IMAPSessionConnection {
     }
 
     func login(username: String, password: String) async throws {
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try await sendCommand("LOGIN \(Self.quote(username)) \(Self.quote(password))")
+            try await sendCommand("LOGIN \(Self.quote(user)) \(Self.quote(password))")
         } catch {
-            throw IMAPError.message("邮箱认证失败，请检查账号和授权码：\(error.localizedDescription)")
+            throw IMAPError.message("邮箱认证失败（登录账号：\(user)），请检查账号和授权码：\(error.localizedDescription)")
         }
     }
 
     func sendIMAPId() async {
-        _ = try? await sendCommand("ID (\"name\" \"MiaoMail\" \"version\" \"0.5.1\")")
+        _ = try? await sendCommand(
+            "ID (\"name\" \"MiaoMail\" \"version\" \"0.5.2\" \"vendor\" \"MiaoMail\" \"support-email\" \"support@miaomail.app\")"
+        )
     }
 
     func listMailboxes() async throws -> [(appFolder: String, path: String)] {

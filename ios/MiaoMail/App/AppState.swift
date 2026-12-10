@@ -62,10 +62,19 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         icloudConfig = store.loadICloudConfig()
         translationCache = store.loadTranslations()
 
-        // Ensure keychain presence matches account.hasPassword
+        // Ensure keychain presence matches account.hasPassword and auto-repair truncated usernames from Build <= 2
+        var repairedAccount = false
         for idx in accounts.indices where !accounts[idx].isDemo {
             let key = KeychainService.accountPasswordKey(accountId: accounts[idx].id)
             accounts[idx].hasPassword = KeychainService.loadSecret(forKey: key) != nil
+            if !accounts[idx].username.contains("@") &&
+                accounts[idx].email.lowercased().hasPrefix(accounts[idx].username.lowercased()) {
+                accounts[idx].username = accounts[idx].email
+                repairedAccount = true
+            }
+        }
+        if repairedAccount {
+            store.saveAccounts(accounts)
         }
 
         if KeychainService.loadSecret(forKey: KeychainService.aiApiKeyName) != nil {
@@ -279,7 +288,13 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         let now = DateFormatting.nowISO()
         let isEditing = input.id != nil
         let targetId = input.id ?? UUID().uuidString
-        let cleanPassword = input.password.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPassword: String
+        switch input.provider {
+        case .qq, .netease163, .netease126, .gmail:
+            cleanPassword = input.password.components(separatedBy: .whitespacesAndNewlines).joined()
+        default:
+            cleanPassword = input.password.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
 
         do {
             if !cleanPassword.isEmpty {

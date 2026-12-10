@@ -45,14 +45,14 @@ struct AccountEditorView: View {
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .onChange(of: email) { _, newVal in
+                        .onChange(of: email) { oldVal, newVal in
                             if editingAccount == nil, let detected = AppPresets.detectProvider(for: newVal) {
                                 if detected.id != provider {
                                     provider = detected.id
                                     applyPreset(detected)
                                 }
                             }
-                            if username.isEmpty || username == email {
+                            if username.isEmpty || username == oldVal {
                                 username = newVal
                             }
                         }
@@ -160,7 +160,9 @@ struct AccountEditorView: View {
             smtpHost = acc.smtpHost
             smtpPort = String(acc.smtpPort)
             smtpSecure = acc.smtpSecure
-            username = acc.username
+            let looksTruncated = !acc.username.contains("@")
+                && acc.email.lowercased().hasPrefix(acc.username.lowercased())
+            username = looksTruncated ? acc.email : acc.username
             showAdvanced = acc.provider == .custom
         } else {
             applyPreset(AppPresets.preset(for: provider))
@@ -177,11 +179,22 @@ struct AccountEditorView: View {
         if p.id == .custom { showAdvanced = true }
     }
 
+    private static func normalizedPassword(_ raw: String, provider: MailProviderId) -> String {
+        switch provider {
+        case .qq, .netease163, .netease126, .gmail:
+            return raw.components(separatedBy: .whitespacesAndNewlines).joined()
+        default:
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     private func buildInput() -> AccountInput {
-        AccountInput(
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AccountInput(
             id: editingAccount?.id,
             name: name,
-            email: email,
+            email: trimmedEmail,
             provider: provider,
             imapHost: imapHost,
             imapPort: Int(imapPort) ?? 993,
@@ -189,8 +202,8 @@ struct AccountEditorView: View {
             smtpHost: smtpHost,
             smtpPort: Int(smtpPort) ?? 465,
             smtpSecure: smtpSecure,
-            username: username.isEmpty ? email : username,
-            password: password
+            username: trimmedUser.isEmpty ? trimmedEmail : trimmedUser,
+            password: Self.normalizedPassword(password, provider: provider)
         )
     }
 
@@ -201,7 +214,8 @@ struct AccountEditorView: View {
 
         var input = buildInput()
         if input.password.isEmpty, let accId = editingAccount?.id {
-            input.password = KeychainService.loadSecret(forKey: KeychainService.accountPasswordKey(accountId: accId)) ?? ""
+            let stored = KeychainService.loadSecret(forKey: KeychainService.accountPasswordKey(accountId: accId)) ?? ""
+            input.password = Self.normalizedPassword(stored, provider: provider)
         }
         guard !input.password.isEmpty else {
             feedback = (false, "请填写授权码或密码后再测试")
