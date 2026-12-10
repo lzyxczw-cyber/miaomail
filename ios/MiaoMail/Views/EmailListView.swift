@@ -3,6 +3,14 @@ import SwiftUI
 struct EmailListView: View {
     @EnvironmentObject private var appState: AppState
 
+    private var navigationTitleText: String {
+        if let accId = appState.selectedAccountId,
+           let account = appState.accounts.first(where: { $0.id == accId }) {
+            return account.displayName
+        }
+        return appState.selectedFolder.title
+    }
+
     var body: some View {
         Group {
             if appState.accounts.isEmpty && appState.emails.isEmpty {
@@ -47,10 +55,36 @@ struct EmailListView: View {
                     .padding()
                 }
             } else if appState.visibleEmails.isEmpty {
-                ContentUnavailableView {
-                    Label(appState.searchText.isEmpty ? "暂无邮件" : "未找到匹配邮件", systemImage: "tray")
-                } description: {
-                    Text(appState.searchText.isEmpty ? "下拉即可同步最新邮件" : "搜索仅覆盖本机已同步的邮件内容")
+                ScrollView {
+                    ContentUnavailableView {
+                        Label(appState.searchText.isEmpty ? "暂无邮件" : "未找到匹配邮件", systemImage: "tray")
+                    } description: {
+                        Text(appState.searchText.isEmpty ? "下拉即可同步最新邮件" : "搜索仅覆盖本机已同步的邮件内容")
+                    } actions: {
+                        if appState.searchText.isEmpty {
+                            Button {
+                                Task {
+                                    if let accId = appState.selectedAccountId {
+                                        await appState.syncAccount(id: accId)
+                                    } else {
+                                        await appState.syncAllAccounts()
+                                    }
+                                }
+                            } label: {
+                                Label(appState.isSyncing ? "同步中…" : "立即同步", systemImage: "arrow.clockwise")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(appState.isSyncing)
+                        }
+                    }
+                    .padding(.top, 48)
+                }
+                .refreshable {
+                    if let accId = appState.selectedAccountId {
+                        await appState.syncAccount(id: accId)
+                    } else {
+                        await appState.syncAllAccounts()
+                    }
                 }
             } else {
                 List(selection: $appState.selectedEmailId) {
@@ -99,7 +133,7 @@ struct EmailListView: View {
                 }
             }
         }
-        .navigationTitle(appState.selectedFolder.title)
+        .navigationTitle(navigationTitleText)
         .searchable(text: $appState.searchText, prompt: "搜索主题、发件人或 AI 摘要")
         .onChange(of: appState.selectedEmailId) { _, newId in
             if let newId, let found = appState.emails.first(where: { $0.id == newId }) {

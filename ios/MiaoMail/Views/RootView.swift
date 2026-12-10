@@ -6,7 +6,10 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
+            NavigationSplitView(
+                columnVisibility: $columnVisibility,
+                preferredCompactColumn: $appState.preferredCompactColumn
+            ) {
                 SidebarView()
             } content: {
                 EmailListView()
@@ -19,6 +22,14 @@ struct RootView: View {
                     } description: {
                         Text("选择一封邮件开始阅读，或点击左下角撰写新邮件")
                     }
+                }
+            }
+            .onChange(of: appState.sidebarSelection) { _, newSelection in
+                appState.applySidebarSelection(newSelection)
+            }
+            .onChange(of: appState.selectedEmailId) { _, newId in
+                if newId != nil {
+                    appState.preferredCompactColumn = .detail
                 }
             }
 

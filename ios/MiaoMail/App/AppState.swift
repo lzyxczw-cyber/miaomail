@@ -3,6 +3,11 @@ import BackgroundTasks
 import SwiftUI
 import UserNotifications
 
+enum SidebarDestination: Hashable {
+    case folder(MailFolderFilter)
+    case account(String)
+}
+
 @MainActor
 final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     private let store = LocalStore()
@@ -14,6 +19,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     @Published var preferences: AppPreferences = .default
     @Published var icloudConfig: ICloudSyncConfig = .default
 
+    @Published var preferredCompactColumn: NavigationSplitViewColumn = .sidebar
+    @Published var sidebarSelection: SidebarDestination? = nil
     @Published var selectedFolder: MailFolderFilter = .inbox
     @Published var selectedAccountId: String? = nil
     @Published var selectedEmailId: String? = nil
@@ -235,7 +242,23 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             selectedFolder = .inbox
         }
         selectedEmailId = email.id
+        sidebarSelection = .folder(selectedFolder)
+        preferredCompactColumn = .detail
         markEmailReadIfNeeded(email)
+    }
+
+    func applySidebarSelection(_ dest: SidebarDestination?) {
+        guard let dest else { return }
+        switch dest {
+        case .folder(let filter):
+            selectedAccountId = nil
+            selectedFolder = filter
+            preferredCompactColumn = .content
+        case .account(let accountId):
+            selectedAccountId = accountId
+            selectedFolder = .inbox
+            preferredCompactColumn = .content
+        }
     }
 
     // MARK: - Background Refresh
@@ -278,8 +301,9 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         let demoMails = DemoData.makeDemoEmails().filter { !existingIds.contains($0.id) }
         emails.append(contentsOf: demoMails)
         store.saveEmails(emails)
-        selectedFolder = .inbox
-        selectedAccountId = nil
+        let target: SidebarDestination = .folder(.inbox)
+        sidebarSelection = target
+        applySidebarSelection(target)
         refreshNotificationBadge()
         showToast("已载入 \(demoMails.count) 封演示邮件，可直接体验 AI 摘要与翻译")
     }

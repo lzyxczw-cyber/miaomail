@@ -8,16 +8,12 @@ struct SidebarView: View {
     ]
 
     var body: some View {
-        List {
+        List(selection: $appState.sidebarSelection) {
             Section("文件夹") {
                 ForEach(primaryFolders) { folder in
-                    Button {
-                        appState.selectedAccountId = nil
-                        appState.selectedFolder = folder
-                    } label: {
+                    NavigationLink(value: SidebarDestination.folder(folder)) {
                         HStack {
                             Label(folder.title, systemImage: folder.systemImage)
-                                .foregroundStyle(folder == appState.selectedFolder && appState.selectedAccountId == nil ? Color.accentColor : Color.primary)
                             Spacer()
                             let cnt = appState.count(for: folder)
                             if cnt > 0 {
@@ -30,17 +26,13 @@ struct SidebarView: View {
                             }
                         }
                     }
-                    .tint(.primary)
                 }
             }
 
             Section("AI 智能分类") {
                 ForEach(AiCategory.allCases) { category in
                     let filter = MailFolderFilter.category(category)
-                    Button {
-                        appState.selectedAccountId = nil
-                        appState.selectedFolder = filter
-                    } label: {
+                    NavigationLink(value: SidebarDestination.folder(filter)) {
                         HStack {
                             Label {
                                 Text(category.label)
@@ -57,7 +49,6 @@ struct SidebarView: View {
                             }
                         }
                     }
-                    .tint(.primary)
                 }
             }
 
@@ -75,10 +66,7 @@ struct SidebarView: View {
                     }
                 } else {
                     ForEach(appState.accounts) { account in
-                        Button {
-                            appState.selectedAccountId = account.id
-                            appState.selectedFolder = .inbox
-                        } label: {
+                        NavigationLink(value: SidebarDestination.account(account.id)) {
                             HStack(spacing: 10) {
                                 Circle()
                                     .fill(statusColor(for: account))
@@ -107,7 +95,6 @@ struct SidebarView: View {
                                 }
                             }
                         }
-                        .tint(.primary)
                         .contextMenu {
                             Button {
                                 appState.showAccountSheet = account
