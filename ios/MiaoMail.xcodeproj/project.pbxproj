@@ -1,0 +1,437 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0B1CD37281384093D44481D4 /* ICloudSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 329917837B1BEA38E55A1BDA /* ICloudSyncService.swift */; };
+		1D1C55C817D12C83FD07432D /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 617706DCE47ED9929092CF2C /* AppState.swift */; };
+		26C23DDAF3535A468A4BFCD7 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D30122421E75055FA6B5C594 /* PrivacyInfo.xcprivacy */; };
+		3F3319DEEA5E399E5D570D08 /* AccountEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAABDF2D7EBDD9DC5BAEAB6B /* AccountEditorView.swift */; };
+		55E1EA9D3052D184406D784A /* Presets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F52F9AED59AF74B37ED7C91 /* Presets.swift */; };
+		6B950C0231ADADBFC1C6E8B5 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DE56D9B05144E34B82D95A4 /* SettingsView.swift */; };
+		735AFAAFDA8C9DABB7B1C992 /* MiaoMailApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E242CD9FA557759A9FD6B1F5 /* MiaoMailApp.swift */; };
+		7B5F5F76800691E1EEB7AE04 /* DemoData.swift in Sources */ = {isa = PBXBuildFile; fileRef = B59945B1A4567872DD48EFD6 /* DemoData.swift */; };
+		7C6EDB44B7982E7A6463EDCF /* InboxChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BD4EDF7387C4B53D94B6926 /* InboxChatView.swift */; };
+		9352BF9EBE7E7EAEB21709BE /* MIMEParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AA9B2DC05C0F6B29FB2B05D /* MIMEParser.swift */; };
+		996E365AA23ABCB47EEBAC53 /* SafeHTMLWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A249FE5BA1277F2F5FEB5A /* SafeHTMLWebView.swift */; };
+		9AD6C55E3CC3E517AFF53EDF /* MailModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D28304FB88B25474DACA7C /* MailModels.swift */; };
+		A207CAE4D3F91236A8431171 /* LocalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C7691951B16B27FA0D36DFB /* LocalStore.swift */; };
+		B4CDAE1161E91E29A9836E83 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9D438FE2D129E63367EBA403 /* Assets.xcassets */; };
+		BB5F924B8669808C2079FDAE /* IMAPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A79E39065517951F6FB6B81 /* IMAPClient.swift */; };
+		C2AEE3692F7CC46E9DCE781A /* EmailListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8563B4BF35D2B0C03B78472 /* EmailListView.swift */; };
+		C3143E1CCE3368CC7AAF17B8 /* EmailDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27B61D3CAA628511CCAD2BC /* EmailDetailView.swift */; };
+		D0483E76C93FFF7B5103636F /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41571EED774A81D08BC80B7B /* SidebarView.swift */; };
+		D0AD17329327252242A22459 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E13DF23818E5A90780A77D65 /* RootView.swift */; };
+		DAA0B812797B931A1794D24D /* KeychainService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA2D62589A76D09BF72D423 /* KeychainService.swift */; };
+		DD4392BB0FA70EFFF9A91363 /* AIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EA6337A1090BB76271E51DE /* AIService.swift */; };
+		DEA26E928F9B8423008B1CAA /* SMTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61C587D01E0E15A2CC181D5E /* SMTPClient.swift */; };
+		EA4C589A4E6CE92E55846270 /* ComposeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D47CE66AF8CB1D791E71AAF4 /* ComposeView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0BD4EDF7387C4B53D94B6926 /* InboxChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxChatView.swift; sourceTree = "<group>"; };
+		0DE56D9B05144E34B82D95A4 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		0EA6337A1090BB76271E51DE /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
+		1AA9B2DC05C0F6B29FB2B05D /* MIMEParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIMEParser.swift; sourceTree = "<group>"; };
+		2DA2D62589A76D09BF72D423 /* KeychainService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainService.swift; sourceTree = "<group>"; };
+		329917837B1BEA38E55A1BDA /* ICloudSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudSyncService.swift; sourceTree = "<group>"; };
+		41571EED774A81D08BC80B7B /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
+		4C7691951B16B27FA0D36DFB /* LocalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalStore.swift; sourceTree = "<group>"; };
+		617706DCE47ED9929092CF2C /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		61C587D01E0E15A2CC181D5E /* SMTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMTPClient.swift; sourceTree = "<group>"; };
+		78DAF6905142891E0CD63686 /* MiaoMail.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MiaoMail.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7F52F9AED59AF74B37ED7C91 /* Presets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presets.swift; sourceTree = "<group>"; };
+		81D28304FB88B25474DACA7C /* MailModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailModels.swift; sourceTree = "<group>"; };
+		9A79E39065517951F6FB6B81 /* IMAPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMAPClient.swift; sourceTree = "<group>"; };
+		9D438FE2D129E63367EBA403 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B27B61D3CAA628511CCAD2BC /* EmailDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailDetailView.swift; sourceTree = "<group>"; };
+		B59945B1A4567872DD48EFD6 /* DemoData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoData.swift; sourceTree = "<group>"; };
+		D30122421E75055FA6B5C594 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		D47CE66AF8CB1D791E71AAF4 /* ComposeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeView.swift; sourceTree = "<group>"; };
+		D8563B4BF35D2B0C03B78472 /* EmailListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailListView.swift; sourceTree = "<group>"; };
+		E13DF23818E5A90780A77D65 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		E242CD9FA557759A9FD6B1F5 /* MiaoMailApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiaoMailApp.swift; sourceTree = "<group>"; };
+		EAABDF2D7EBDD9DC5BAEAB6B /* AccountEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountEditorView.swift; sourceTree = "<group>"; };
+		F6A249FE5BA1277F2F5FEB5A /* SafeHTMLWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeHTMLWebView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		1B332E150E3BA041FE7A0F57 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				78DAF6905142891E0CD63686 /* MiaoMail.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		3094192A8F884F37EF5B1B3F /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				0EA6337A1090BB76271E51DE /* AIService.swift */,
+				B59945B1A4567872DD48EFD6 /* DemoData.swift */,
+				329917837B1BEA38E55A1BDA /* ICloudSyncService.swift */,
+				9A79E39065517951F6FB6B81 /* IMAPClient.swift */,
+				2DA2D62589A76D09BF72D423 /* KeychainService.swift */,
+				4C7691951B16B27FA0D36DFB /* LocalStore.swift */,
+				1AA9B2DC05C0F6B29FB2B05D /* MIMEParser.swift */,
+				61C587D01E0E15A2CC181D5E /* SMTPClient.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		65C73F15C2F9C4F945AE2B8E /* MiaoMail */ = {
+			isa = PBXGroup;
+			children = (
+				9D438FE2D129E63367EBA403 /* Assets.xcassets */,
+				D30122421E75055FA6B5C594 /* PrivacyInfo.xcprivacy */,
+				6932D898425C5744E4E1A475 /* App */,
+				92A89D169E1CD77D98D243FF /* Models */,
+				3094192A8F884F37EF5B1B3F /* Services */,
+				934358B631CDFF4FBEF672DA /* Views */,
+			);
+			path = MiaoMail;
+			sourceTree = "<group>";
+		};
+		6932D898425C5744E4E1A475 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				617706DCE47ED9929092CF2C /* AppState.swift */,
+				E242CD9FA557759A9FD6B1F5 /* MiaoMailApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		92A89D169E1CD77D98D243FF /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				81D28304FB88B25474DACA7C /* MailModels.swift */,
+				7F52F9AED59AF74B37ED7C91 /* Presets.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		934358B631CDFF4FBEF672DA /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				EAABDF2D7EBDD9DC5BAEAB6B /* AccountEditorView.swift */,
+				D47CE66AF8CB1D791E71AAF4 /* ComposeView.swift */,
+				B27B61D3CAA628511CCAD2BC /* EmailDetailView.swift */,
+				D8563B4BF35D2B0C03B78472 /* EmailListView.swift */,
+				0BD4EDF7387C4B53D94B6926 /* InboxChatView.swift */,
+				E13DF23818E5A90780A77D65 /* RootView.swift */,
+				F6A249FE5BA1277F2F5FEB5A /* SafeHTMLWebView.swift */,
+				0DE56D9B05144E34B82D95A4 /* SettingsView.swift */,
+				41571EED774A81D08BC80B7B /* SidebarView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		EB611176B996EC9F838FEE2E = {
+			isa = PBXGroup;
+			children = (
+				65C73F15C2F9C4F945AE2B8E /* MiaoMail */,
+				1B332E150E3BA041FE7A0F57 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6C6AD278E84C811E85BD7190 /* MiaoMail */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F463A9B64DBCA07DA76ADBC1 /* Build configuration list for PBXNativeTarget "MiaoMail" */;
+			buildPhases = (
+				EECAF7A7E926D9E3BFC7FE86 /* Sources */,
+				8D293CCB814B4F6E9701BE5A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MiaoMail;
+			packageProductDependencies = (
+			);
+			productName = MiaoMail;
+			productReference = 78DAF6905142891E0CD63686 /* MiaoMail.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		133BAB800A42768F6DB43E06 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					6C6AD278E84C811E85BD7190 = {
+						DevelopmentTeam = CQ7PB894B4;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 2C5B84174E9D7B7CC63231D1 /* Build configuration list for PBXProject "MiaoMail" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = EB611176B996EC9F838FEE2E;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 1B332E150E3BA041FE7A0F57 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				6C6AD278E84C811E85BD7190 /* MiaoMail */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		8D293CCB814B4F6E9701BE5A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B4CDAE1161E91E29A9836E83 /* Assets.xcassets in Resources */,
+				26C23DDAF3535A468A4BFCD7 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		EECAF7A7E926D9E3BFC7FE86 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD4392BB0FA70EFFF9A91363 /* AIService.swift in Sources */,
+				3F3319DEEA5E399E5D570D08 /* AccountEditorView.swift in Sources */,
+				1D1C55C817D12C83FD07432D /* AppState.swift in Sources */,
+				EA4C589A4E6CE92E55846270 /* ComposeView.swift in Sources */,
+				7B5F5F76800691E1EEB7AE04 /* DemoData.swift in Sources */,
+				C3143E1CCE3368CC7AAF17B8 /* EmailDetailView.swift in Sources */,
+				C2AEE3692F7CC46E9DCE781A /* EmailListView.swift in Sources */,
+				0B1CD37281384093D44481D4 /* ICloudSyncService.swift in Sources */,
+				BB5F924B8669808C2079FDAE /* IMAPClient.swift in Sources */,
+				7C6EDB44B7982E7A6463EDCF /* InboxChatView.swift in Sources */,
+				DAA0B812797B931A1794D24D /* KeychainService.swift in Sources */,
+				A207CAE4D3F91236A8431171 /* LocalStore.swift in Sources */,
+				9352BF9EBE7E7EAEB21709BE /* MIMEParser.swift in Sources */,
+				9AD6C55E3CC3E517AFF53EDF /* MailModels.swift in Sources */,
+				735AFAAFDA8C9DABB7B1C992 /* MiaoMailApp.swift in Sources */,
+				55E1EA9D3052D184406D784A /* Presets.swift in Sources */,
+				D0AD17329327252242A22459 /* RootView.swift in Sources */,
+				DEA26E928F9B8423008B1CAA /* SMTPClient.swift in Sources */,
+				996E365AA23ABCB47EEBAC53 /* SafeHTMLWebView.swift in Sources */,
+				6B950C0231ADADBFC1C6E8B5 /* SettingsView.swift in Sources */,
+				D0483E76C93FFF7B5103636F /* SidebarView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0EEF534B3A85738D7F933999 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = CQ7PB894B4;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.5.1;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		92BC61DD43570FCD883EBAD8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = MiaoMail/MiaoMail.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = MiaoMail/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.miaomail.ios;
+				PRODUCT_NAME = MiaoMail;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D11E8338F00B8603DB6FC19A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = CQ7PB894B4;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.5.1;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		DDF87CDA93C0D6F3E6F2A40F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = MiaoMail/MiaoMail.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = MiaoMail/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.miaomail.ios;
+				PRODUCT_NAME = MiaoMail;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2C5B84174E9D7B7CC63231D1 /* Build configuration list for PBXProject "MiaoMail" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D11E8338F00B8603DB6FC19A /* Debug */,
+				0EEF534B3A85738D7F933999 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F463A9B64DBCA07DA76ADBC1 /* Build configuration list for PBXNativeTarget "MiaoMail" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DDF87CDA93C0D6F3E6F2A40F /* Debug */,
+				92BC61DD43570FCD883EBAD8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 133BAB800A42768F6DB43E06 /* Project object */;
+}

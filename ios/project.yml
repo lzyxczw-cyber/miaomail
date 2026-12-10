@@ -1,0 +1,65 @@
+name: MiaoMail
+options:
+  bundleIdPrefix: com.miaomail
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    DEVELOPMENT_TEAM: CQ7PB894B4
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    MARKETING_VERSION: "0.5.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  MiaoMail:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: MiaoMail
+        excludes:
+          - "**/*.plist"
+          - "**/*.entitlements"
+      - path: MiaoMail/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    entitlements:
+      path: MiaoMail/MiaoMail.entitlements
+    info:
+      path: MiaoMail/Info.plist
+      properties:
+        CFBundleDisplayName: 喵邮
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        UIRequiresFullScreen: false
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.miaomail.ios.refresh
+        UIBackgroundModes:
+          - fetch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.miaomail.ios
+        PRODUCT_NAME: MiaoMail
+        INFOPLIST_FILE: MiaoMail/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MiaoMail/MiaoMail.entitlements

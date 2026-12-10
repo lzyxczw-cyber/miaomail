@@ -7,3 +7,6 @@ dist/
 .env.local
 *.db
 *.sqlite
+ios/build/
+**/xcuserdata/
+*.xcuserstate
