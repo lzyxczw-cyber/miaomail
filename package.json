@@ -1,6 +1,6 @@
 {
   "name": "miaomail",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "喵邮 (MiaoMail) — 本地优先的 macOS AI 邮箱客户端，支持 BYOK 多模型智能分拣与内置 MCP Server",
   "main": "./out/main/index.js",
   "author": "luzhengyang",
