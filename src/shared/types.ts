@@ -38,7 +38,7 @@ export interface Account {
   hasPassword?: boolean
   createdAt: string
   lastSyncAt: string | null
-  syncStatus: 'idle' | 'syncing' | 'error'
+  syncStatus: 'idle' | 'syncing' | 'partial' | 'error'
   lastError: string | null
 }
 
@@ -165,6 +165,7 @@ export interface McpConfig {
   port: number
   token: string
   allowSendEmail: boolean
+  readOnly: boolean
 }
 
 export interface McpActivityLog {
@@ -181,6 +182,7 @@ export interface McpStatus {
   endpointUrl: string
   token: string
   allowSendEmail: boolean
+  readOnly: boolean
   bridgeScriptPath: string
   recentLogs: McpActivityLog[]
   /** 最近一次启动/切换失败的原因（成功启动后清空） */

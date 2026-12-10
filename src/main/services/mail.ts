@@ -13,6 +13,14 @@ type SyncableFolder = (typeof FOLDER_ORDER)[number]
 /** 真正需要从服务器拉取正文的文件夹（草稿用本地 drafts 表，只做 APPEND 不回读） */
 const SYNC_FOLDERS: SyncableFolder[] = ['INBOX', 'Sent', 'Trash', 'Junk']
 
+const SYNC_FOLDER_LABELS: Record<SyncableFolder, string> = {
+  INBOX: '收件箱',
+  Sent: '已发送',
+  Drafts: '草稿箱',
+  Trash: '回收站',
+  Junk: '垃圾邮件'
+}
+
 const MAX_FETCH_PER_SYNC = 200
 const MAX_PARSE_BYTES = 8 * 1024 * 1024
 
@@ -245,8 +253,8 @@ export class MailService {
 
   async syncAccount(
     accountId: string,
-    options: { maxFetchPerFolder?: number } = {}
-  ): Promise<{ fetched: number; newEmails: EmailMessage[]; folders: Record<string, number>; isInitialInboxSync: boolean }> {
+    options: { maxFetchPerFolder?: number; retryFailedOnly?: boolean } = {}
+  ): Promise<{ fetched: number; newEmails: EmailMessage[]; folders: Record<string, number>; isInitialInboxSync: boolean; error?: string }> {
     const account = this.db.getAccountWithPassword(accountId)
     if (!account) {
       throw new Error('找不到对应的邮箱账号')
@@ -258,8 +266,9 @@ export class MailService {
     }
 
     if (!account.password) {
-      this.db.updateAccountSyncState(accountId, 'idle', '来自 iCloud 同步，请编辑并补充授权码', false)
-      return { fetched: 0, newEmails: [], folders: {}, isInitialInboxSync: false }
+      const error = '来自 iCloud 同步，请编辑并补充授权码'
+      this.db.updateAccountSyncState(accountId, 'error', error)
+      return { fetched: 0, newEmails: [], folders: {}, isInitialInboxSync: false, error }
     }
 
     this.db.updateAccountSyncState(accountId, 'syncing', null, false)
@@ -279,14 +288,19 @@ export class MailService {
         const path = folderPaths[folder]
         if (path) targets.push({ appFolder: folder, path })
       }
-      if (targets.length === 0) targets.push({ appFolder: 'INBOX', path: 'INBOX' })
+      if (!folderPaths.INBOX) targets.unshift({ appFolder: 'INBOX', path: 'INBOX' })
 
-      for (const target of targets) {
+      const previousFailures = targets.filter(({ appFolder }) => this.db.getSyncState(accountId, appFolder).lastError)
+      const retryingFolders = Boolean(options.retryFailedOnly && previousFailures.length)
+      const selected = retryingFolders ? previousFailures : targets
+      for (const target of selected) {
         try {
           const lock = await client.getMailboxLock(target.path)
           try {
             const mailbox = client.mailbox
-            if (!mailbox || typeof mailbox === 'boolean' || mailbox.uidValidity == null) continue
+            if (!mailbox || typeof mailbox === 'boolean' || mailbox.uidValidity == null) {
+              throw new Error('服务器未返回文件夹同步信息')
+            }
             const uidValidity = String(mailbox.uidValidity)
             const prepared = this.db.prepareFolder(accountId, target.appFolder, uidValidity)
             if (target.appFolder === 'INBOX' && prepared.highestUid === 0) {
@@ -296,6 +310,7 @@ export class MailService {
             if (total <= 0) {
               this.db.setSyncState(accountId, target.appFolder, {
                 lastSyncAt: new Date().toISOString(),
+                lastError: null,
                 backfillTop: 0
               })
               continue
@@ -359,8 +374,9 @@ export class MailService {
             const nextBackfillTop = lowestNow > 1 ? lowestNow - 1 : 0
             this.db.setSyncState(accountId, target.appFolder, {
               highestUid: this.db.getHighestUid(accountId, target.appFolder),
-              backfillTop: nextBackfillTop >= 1 && prepared.uidValidityChanged === false ? nextBackfillTop : nextBackfillTop,
-              lastSyncAt: new Date().toISOString()
+              backfillTop: nextBackfillTop,
+              lastSyncAt: new Date().toISOString(),
+              lastError: null
             })
             if (prepared.uidValidityChanged) {
               this.db.purgeOrphanNegativeUids(accountId, target.appFolder)
@@ -369,14 +385,26 @@ export class MailService {
             lock.release()
           }
         } catch (err) {
-          console.warn(`[mail] 同步文件夹 ${target.appFolder} 失败`, err instanceof Error ? err.message : err)
+          const message = err instanceof Error ? err.message : String(err)
+          this.db.setSyncState(accountId, target.appFolder, { lastError: message })
+          console.warn(`[mail] 同步文件夹 ${target.appFolder} 失败`, message)
         }
       }
 
-      await this.syncFlags(client, accountId, folderPaths)
+      if (!retryingFolders) await this.syncFlags(client, accountId, folderPaths)
       await client.logout().catch(() => {})
-      this.db.updateAccountSyncState(accountId, 'idle', null, true)
-      return { fetched: newEmails.length, newEmails, folders, isInitialInboxSync }
+      const failed = targets
+        .map(({ appFolder }) => ({ folder: appFolder, reason: this.db.getSyncState(accountId, appFolder).lastError }))
+        .filter(({ reason }) => Boolean(reason))
+      const status =
+        failed.some(({ folder }) => folder === 'INBOX') || failed.length === targets.length
+          ? 'error'
+          : failed.length ? 'partial' : 'idle'
+      const error = failed.length
+        ? `${failed.map(({ folder }) => SYNC_FOLDER_LABELS[folder]).join('、')}同步失败：${failed[0].reason}`
+        : undefined
+      this.db.updateAccountSyncState(accountId, status, error, status === 'idle')
+      return { fetched: newEmails.length, newEmails, folders, isInitialInboxSync, error }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       this.db.updateAccountSyncState(accountId, 'error', msg, false)

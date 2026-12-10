@@ -766,7 +766,10 @@ export async function testMcpConnection(
       return { ok: false, error: parsed.error.message || 'MCP 服务返回错误' }
     }
     const tools = parsed?.result?.tools
-    return { ok: true, toolCount: Array.isArray(tools) ? tools.length : 0 }
+    if (!Array.isArray(tools) || tools.length === 0) {
+      return { ok: false, error: 'MCP 服务未返回可用工具' }
+    }
+    return { ok: true, toolCount: tools.length }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }

@@ -35,11 +35,14 @@ import type {
 } from '@shared/types'
 import { AI_CATEGORY_META, AI_PROVIDER_PRESETS } from '@shared/presets'
 
+const MCP_DEMO_PROMPT = '用 miaomail 搜索「Q4 客户端架构评审与下周三发版排期确认」，打开演示邮件，告诉我需要确认哪两件事。'
+
 export type SettingsTab = 'ai' | 'rules' | 'notify' | 'icloud' | 'mcp'
 
 interface SettingsModalProps {
   initialTab?: SettingsTab | 'report'
   onClose: () => void
+  onSeedDemo: () => Promise<void>
   onMcpUpdated: (status: McpStatus) => void
   notify: (text: string, tone?: 'info' | 'error') => void
   notifyError: (err: unknown) => void
@@ -48,6 +51,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'ai',
   onClose,
+  onSeedDemo,
   onMcpUpdated,
   notify,
   notifyError
@@ -60,6 +64,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [aiTesting, setAiTesting] = useState(false)
   const [aiFeedback, setAiFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
   const [providerChanged, setProviderChanged] = useState(false)
+  const activeAiPreset = aiCfg && AI_PROVIDER_PRESETS.find(
+    (preset) => preset.provider === aiCfg.provider && preset.baseUrl === aiCfg.baseUrl.trim()
+  )
+  const localAi = aiCfg?.provider === 'openai-compatible' &&
+    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(aiCfg.baseUrl.trim())
+  const needsAiKey = !localAi && (!aiCfg?.hasApiKey || providerChanged)
 
   const [models, setModels] = useState<string[]>([])
   const [modelStatus, setModelStatus] = useState('')
@@ -281,7 +291,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await window.mailAgent.mcp.testConnection()
       setMcpTestFeedback({
         ok: res.ok,
-        msg: res.ok ? `连接正常 · ${res.toolCount ?? 0} 个工具可用` : res.error || '连接失败'
+        msg: res.ok ? `喵邮本地服务可达 · ${res.toolCount} 个工具可用` : res.error || '本地服务连接失败'
       })
     } catch (err) {
       setMcpTestFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
@@ -303,12 +313,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleApplyAiPreset = (presetId: string) => {
     const preset = AI_PROVIDER_PRESETS.find((item) => item.id === presetId)
     if (!preset || !aiCfg) return
-    if (aiCfg.hasApiKey && (preset.provider !== aiCfg.provider || preset.baseUrl !== aiCfg.baseUrl)) {
-      setProviderChanged(true)
-      setAiFeedback({
-        ok: false,
-        msg: '已切换服务商，原 API Key 不会自动沿用。请填入新服务商的 Key 后再保存/测试，避免把旧 Key 发往新地址。'
-      })
+    if (preset.provider !== aiCfg.provider || preset.baseUrl !== aiCfg.baseUrl) {
+      setProviderChanged(Boolean(aiCfg.hasApiKey) || providerChanged)
+      setApiKeyInput('')
+      setAiFeedback(null)
     }
     setAiCfg({
       ...aiCfg,
@@ -321,6 +329,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSaveAi = async () => {
     if (!aiCfg) return
+    if (needsAiKey && !apiKeyInput.trim()) {
+      setAiFeedback({ ok: false, msg: '请先填写当前服务商的 API Key。' })
+      return
+    }
     try {
       const saved = await window.mailAgent.ai.saveConfig({
         ...aiCfg,
@@ -329,7 +341,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setAiCfg(saved)
       setApiKeyInput('')
       setProviderChanged(false)
-      setAiFeedback({ ok: true, msg: 'AI 配置已加密保存至本机钥匙串。' })
+      setAiFeedback({ ok: true, msg: 'AI 配置已保存。' })
     } catch (err) {
       setAiFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
     }
@@ -337,6 +349,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleTestAi = async () => {
     if (!aiCfg) return
+    if (needsAiKey && !apiKeyInput.trim()) {
+      setAiFeedback({ ok: false, msg: '请先填写当前服务商的 API Key。' })
+      return
+    }
     setAiTesting(true)
     setAiFeedback(null)
     try {
@@ -390,7 +406,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }
 
-  const handleUpdateMcp = async (patch: { enabled?: boolean; port?: number; allowSendEmail?: boolean }) => {
+  const handleUpdateMcp = async (patch: { enabled?: boolean; port?: number; allowSendEmail?: boolean; readOnly?: boolean }) => {
     setBusyMcp(true)
     setMcpError(null)
     try {
@@ -723,6 +739,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
           {tab === 'ai' && aiCfg && (
             <div className="space-y-4">
+              {!aiCfg.hasApiKey && (
+                <section className="p-3.5 rounded-xl border border-[var(--separator)] bg-[var(--bg-secondary)] text-[12px]">
+                  <h3 className="font-semibold text-[13px]">首次配置 AI</h3>
+                  <ol className="list-decimal pl-4 mt-2 space-y-1 text-[var(--label-secondary)]">
+                    <li>选择模型服务商，使用预填的接口地址。</li>
+                    <li>去服务商控制台创建 API Key 并粘贴到下方。本地 Ollama 可以留空。</li>
+                    <li>使用预填模型，或点击「获取模型」选择。测试成功后保存。</li>
+                  </ol>
+                  <p className="mt-2 text-[var(--label-secondary)]">
+                    使用 AI 分析时，必要的邮件内容会发给你选择的模型服务。普通收发和演示查信可以直接使用。
+                  </p>
+                  <button type="button" onClick={onClose} className="mt-2 text-[var(--tint-text)] hover:underline">
+                    稍后配置
+                  </button>
+                </section>
+              )}
               <div>
                 <label className="block text-[12px] font-medium mb-1.5">快速选择模型服务商</label>
                 <div className="grid grid-cols-4 gap-1.5">
@@ -750,7 +782,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={aiCfg.provider}
                     onChange={(e) => {
                       const next = e.target.value as AiConfig['provider']
-                      if (aiCfg.hasApiKey && next !== aiCfg.provider) setProviderChanged(true)
+                      if (next !== aiCfg.provider) {
+                        setProviderChanged(Boolean(aiCfg.hasApiKey) || providerChanged)
+                        setApiKeyInput('')
+                        setAiFeedback(null)
+                      }
                       setAiCfg({ ...aiCfg, provider: next })
                     }}
                     className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
@@ -766,7 +802,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="text"
                     value={aiCfg.baseUrl}
                     onChange={(e) => {
-                      if (aiCfg.hasApiKey && e.target.value !== aiCfg.baseUrl) setProviderChanged(true)
+                      if (e.target.value !== aiCfg.baseUrl) {
+                        setProviderChanged(Boolean(aiCfg.hasApiKey) || providerChanged)
+                        setApiKeyInput('')
+                        setAiFeedback(null)
+                      }
                       setAiCfg({ ...aiCfg, baseUrl: e.target.value })
                     }}
                     placeholder="https://api.deepseek.com/v1"
@@ -778,7 +818,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <label className="block text-[12px] font-medium mb-1">
                   API Key{' '}
-                  {aiCfg.hasApiKey && (
+                  {aiCfg.hasApiKey && !providerChanged && (
                     <span className="text-emerald-600 dark:text-emerald-400 font-normal">（已加密保存，留空则保持不变）</span>
                   )}
                 </label>
@@ -787,7 +827,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="password"
                     value={apiKeyInput}
                     onChange={(e) => setApiKeyInput(e.target.value)}
-                    placeholder={aiCfg.hasApiKey ? '••••••••••••••••' : 'sk-...（本地 Ollama 可留空）'}
+                    placeholder={aiCfg.hasApiKey && !providerChanged ? '••••••••••••••••' : '粘贴模型服务商的 API Key'}
                     className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px]"
                   />
                   <button
@@ -799,10 +839,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {loadingModels ? '获取中…' : '获取模型'}
                   </button>
                 </div>
+                {activeAiPreset?.keyUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = activeAiPreset.keyUrl
+                      if (url) void window.mailAgent.shell.openExternal(url).catch(notifyError)
+                    }}
+                    className="mt-1 text-xs text-[var(--tint-text)] hover:underline"
+                  >
+                    打开 {activeAiPreset.label} 的 API Key 控制台
+                  </button>
+                )}
                 <p role="status" className="text-xs text-[var(--label-secondary)]">
                   {modelStatus}
                 </p>
-                {providerChanged && (
+                {providerChanged && !localAi && (
                   <p className="text-xs text-amber-600 dark:text-amber-400">
                     切换服务商/地址后请重新填写 API Key，否则测试连接会被拒绝。
                   </p>
@@ -855,7 +907,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => setAiCfg({ ...aiCfg, autoTriageOnSync: e.target.checked })}
                   className="rounded"
                 />
-                每 5 分钟同步邮箱，由 AI 自动分类、生成摘要并拦截垃圾邮件
+                同步后由 AI 自动分类、生成摘要并识别垃圾邮件
               </label>
 
               {aiFeedback && (
@@ -1019,7 +1071,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] bg-[var(--bg)] border border-[var(--separator)] hover:border-[var(--tint)] disabled:opacity-40"
                     >
                       {mcpTestBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
-                      测试连接
+                      测试本地服务
                     </button>
                     <button
                       onClick={() => handleUpdateMcp({ enabled: !mcp.running })}
@@ -1098,17 +1150,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[var(--separator)]">
+                <span>
+                  <span className="block text-[13px] font-medium">MCP 只读模式</span>
+                  <span className="block text-[11px] text-[var(--label-secondary)]">只允许搜索、读取和查看摘要。</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={mcp.readOnly}
+                  disabled={busyMcp}
+                  onChange={(e) => handleUpdateMcp({ readOnly: e.target.checked })}
+                />
+              </label>
               <label className="flex items-center justify-between p-3 rounded-xl border border-[var(--separator)] cursor-pointer">
                 <div>
                   <div className="text-[13px] font-medium">允许外部 Agent 通过 MCP 直接发送邮件</div>
                   <div className="text-[11px] text-[var(--label-secondary)]">
-                    默认关闭（推荐）。关闭时外部 Agent 仅可调用 create_draft 生成草稿供你人工审核。
+                    默认关闭。关闭直发后可使用草稿功能。只读模式同时关闭草稿和邮件状态修改。
                   </div>
                 </div>
                 <input
                   type="checkbox"
-                  checked={mcp.allowSendEmail}
-                  disabled={busyMcp}
+                  checked={!mcp.readOnly && mcp.allowSendEmail}
+                  disabled={busyMcp || mcp.readOnly}
                   onChange={(e) => handleUpdateMcp({ allowSendEmail: e.target.checked })}
                 />
               </label>
@@ -1128,6 +1192,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
+                </div>
+
+                <div className="rounded-lg bg-[var(--bg-secondary)] p-3 text-[12px] space-y-2">
+                  <p>验证 Agent：写入配置后重启客户端或新建会话，载入演示收件箱，再让 Agent 查一封演示邮件。</p>
+                  <div className="flex flex-wrap gap-3 text-[var(--tint-text)]">
+                    <button type="button" onClick={onSeedDemo} className="hover:underline">载入演示收件箱</button>
+                    <button type="button" onClick={() => copyText('demo', MCP_DEMO_PROMPT)} className="hover:underline">
+                      {copiedKey === 'demo' ? '已复制' : '复制演示指令'}
+                    </button>
+                  </div>
                 </div>
 
                 {agentList.some((item) => item.configured && item.needsUpdate) && (
@@ -1159,7 +1233,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </span>
                             {item.configured && !item.needsUpdate ? (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium">
-                                已接入
+                                配置已写入
                               </span>
                             ) : item.configured && item.needsUpdate ? (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">

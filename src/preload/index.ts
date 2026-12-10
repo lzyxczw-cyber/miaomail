@@ -51,7 +51,8 @@ export const mailAgentApi = {
     seedDemo: (): Promise<{ account: Account; count: number }> => ipcRenderer.invoke('accounts:seedDemo')
   },
   mail: {
-    syncAccount: (accountId: string): Promise<SyncResult> => ipcRenderer.invoke('mail:syncAccount', accountId),
+    syncAccount: (accountId: string, retryFailedOnly = false): Promise<SyncResult> =>
+      ipcRenderer.invoke('mail:syncAccount', accountId, retryFailedOnly),
     syncAll: (): Promise<SyncResult[]> => ipcRenderer.invoke('mail:syncAll'),
     pushFlags: (accountId: string): Promise<{ pushed: number; failed: number }> =>
       ipcRenderer.invoke('mail:pushFlags', accountId),

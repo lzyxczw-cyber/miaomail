@@ -74,6 +74,7 @@ export interface SyncFolderState {
   /** 历史回填游标：下一次要向前回填的结束 UID（0 表示已回填到底） */
   backfillTop: number
   lastSyncAt: string | null
+  lastError?: string | null
 }
 
 export interface FolderPrepareResult {
@@ -290,7 +291,8 @@ export class DatabaseService {
         enabled: true,
         port: 3847,
         token: crypto.randomBytes(24).toString('hex'),
-        allowSendEmail: false
+        allowSendEmail: false,
+        readOnly: true
       }
       this.setSettingRaw('mcp_config', JSON.stringify(defaultMcp))
     }
@@ -1504,16 +1506,19 @@ export class DatabaseService {
 
   saveAiConfig(input: Partial<AiConfig>): AiConfig {
     const current = this.getAiConfig(true)
+    const provider = input.provider ?? current.provider
+    const baseUrl = input.baseUrl?.trim() ?? current.baseUrl
+    const endpointChanged = provider !== current.provider || baseUrl !== current.baseUrl
     const nextApiKey =
       input.apiKey === '__CLEAR__'
         ? ''
         : input.apiKey !== undefined && input.apiKey !== ''
           ? input.apiKey
-          : current.apiKey
+          : endpointChanged ? '' : current.apiKey
 
     const next: AiConfig = {
-      provider: input.provider ?? current.provider,
-      baseUrl: input.baseUrl ?? current.baseUrl,
+      provider,
+      baseUrl,
       apiKey: encryptSecret(nextApiKey),
       model: input.model ?? current.model,
       fastModel: input.fastModel ?? current.fastModel,
@@ -1594,9 +1599,12 @@ export class DatabaseService {
       enabled: true,
       port: 3847,
       token: crypto.randomBytes(24).toString('hex'),
-      allowSendEmail: false
+      allowSendEmail: false,
+      readOnly: true
     }
-    const config = this.readSettingJson<McpConfig>('mcp_config', fallback)
+    const saved = this.readSettingJson<Partial<McpConfig>>('mcp_config', fallback)
+    // 未设置只读模式的旧安装继续使用原来的工具权限。
+    const config = { ...fallback, ...saved, readOnly: saved.readOnly ?? false }
     if (!Number.isInteger(config.port) || config.port < 1024 || config.port > 65535) {
       config.port = fallback.port
     }
@@ -1624,6 +1632,7 @@ export class DatabaseService {
       enabled: input.enabled ?? current.enabled,
       port: input.port ?? current.port,
       token: input.token ?? current.token,
+      readOnly: input.readOnly ?? current.readOnly,
       allowSendEmail: input.allowSendEmail ?? current.allowSendEmail
     }
     if (!Number.isInteger(next.port) || next.port < 1024 || next.port > 65535) {

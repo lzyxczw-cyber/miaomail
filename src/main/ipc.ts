@@ -22,6 +22,7 @@ import type {
   ICloudSyncConfig,
   McpConfig,
   SendEmailInput,
+  SyncResult,
   TranslateTargetLang
 } from '@shared/types'
 import type { DatabaseService } from './services/db'
@@ -172,15 +173,14 @@ export function registerIpcHandlers(
     return batch
   }
 
-  const activeSyncs = new Map<string, Promise<{ accountId: string; fetched: number; triaged: number; folders: Record<string, number> }>>()
-  function sync(accountId: string) {
+  const activeSyncs = new Map<string, Promise<SyncResult>>()
+  function sync(accountId: string, retryFailedOnly = false) {
     const active = activeSyncs.get(accountId)
     if (active) return active
     const task = mail
-      .syncAccount(accountId)
-      .then(({ fetched, newEmails, folders, isInitialInboxSync }) => {
+      .syncAccount(accountId, { retryFailedOnly })
+      .then(({ fetched, newEmails, folders, isInitialInboxSync, error }) => {
         hooks.updateDockBadge()
-        if (fetched > 0) broadcast('mail:synced', { accountId, fetched })
 
         const prefs = db.getAppPreferences()
         const newInboxUnread = isInitialInboxSync
@@ -212,7 +212,14 @@ export function registerIpcHandlers(
             })
             .catch((err) => console.warn('[ai] 分拣失败', err instanceof Error ? err.message : err))
         }
-        return { accountId, fetched, triaged: 0, folders }
+        return { accountId, fetched, triaged: 0, folders, error }
+      })
+      .then((result) => {
+        broadcast('mail:synced', { accountId, fetched: result.fetched })
+        return result
+      }, (error) => {
+        broadcast('mail:synced', { accountId, fetched: 0 })
+        throw error
       })
       .finally(() => activeSyncs.delete(accountId))
     activeSyncs.set(accountId, task)
@@ -276,9 +283,9 @@ export function registerIpcHandlers(
   }, 2 * 60_000)
   app.once('before-quit', () => clearInterval(flagRetryTimer))
 
-  ipcMain.handle('mail:syncAccount', (_e, id: string) => sync(id))
+  ipcMain.handle('mail:syncAccount', (_e, id: string, retryFailedOnly?: boolean) => sync(id, retryFailedOnly === true))
   ipcMain.handle('mail:syncAll', async () => {
-    const results: Array<{ accountId: string; fetched: number; triaged: number; error?: string }> = []
+    const results: SyncResult[] = []
     for (const { id } of db.listAccounts()) {
       try {
         results.push(await sync(id))

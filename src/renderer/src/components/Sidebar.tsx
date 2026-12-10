@@ -15,7 +15,8 @@ import {
   Mail,
   Trash2,
   Pencil,
-  MoreHorizontal
+  MoreHorizontal,
+  RefreshCw
 } from 'lucide-react'
 import type { Account, AiCategory, FolderCounts, McpStatus } from '@shared/types'
 import { AI_CATEGORY_META } from '@shared/presets'
@@ -37,6 +38,7 @@ interface SidebarProps {
   onCompose: () => void
   onAddAccount: () => void
   onEditAccount: (account: Account) => void
+  onRetrySync: (account: Account) => Promise<void>
   onDeleteAccount: (account: Account) => Promise<void>
   onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp' | 'notify' | 'icloud') => void
   onOpenChat: () => void
@@ -53,6 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCompose,
   onAddAccount,
   onEditAccount,
+  onRetrySync,
   onDeleteAccount,
   onOpenSettings,
   onOpenChat
@@ -258,7 +261,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     acc.hasPassword === false
                       ? '来自 iCloud 同步，点击右侧「⋯ → 编辑账号」补充授权码'
                       : acc.lastError
-                        ? `上次同步失败：${acc.lastError}`
+                        ? `${acc.lastError}。可在账号操作菜单中重试。`
                         : acc.email
                   }
                   className={`${itemBase} pr-8 ${selectedAccountId === acc.id ? itemActive : itemInactive}`}
@@ -270,12 +273,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           ? 'bg-amber-500'
                           : acc.syncStatus === 'error'
                             ? 'bg-red-500'
-                            : acc.syncStatus === 'syncing'
-                              ? 'bg-amber-400 animate-pulse'
-                              : 'bg-emerald-500'
+                            : acc.syncStatus === 'partial'
+                              ? 'bg-amber-500'
+                              : acc.syncStatus === 'syncing'
+                                ? 'bg-amber-400 animate-pulse'
+                                : 'bg-emerald-500'
                       }`}
                     />
                     <span className="truncate">{acc.name || acc.email}</span>
+                    {acc.lastError && acc.hasPassword !== false && (
+                      <span className="text-[10px] text-amber-700 dark:text-amber-300 shrink-0">
+                        {acc.syncStatus === 'partial' ? '部分失败' : '同步失败'}
+                      </span>
+                    )}
                     {acc.hasPassword === false && (
                       <span className="text-[10px] px-1 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
                         需授权
@@ -305,6 +315,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <Pencil className="w-3 h-3" />
                       编辑账号
                     </button>
+                    {acc.lastError && acc.hasPassword && (
+                      <button
+                        onClick={() => {
+                          setMenuFor(null)
+                          void onRetrySync(acc)
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded text-left text-[12px] hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        重试同步失败项
+                      </button>
+                    )}
                     <button
                       onClick={async () => {
                         setMenuFor(null)
