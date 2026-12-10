@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import DOMPurify from 'dompurify'
 import {
   Star,
@@ -20,16 +20,35 @@ import {
   ShieldCheck,
   Download,
   ExternalLink,
-  Loader2
+  Loader2,
+  Languages,
+  Copy,
+  Check,
+  RefreshCw,
+  X
 } from 'lucide-react'
-import type { EmailAttachment, EmailMessage } from '@shared/types'
+import type { EmailAttachment, EmailMessage, EmailTranslationResult, TranslateTargetLang } from '@shared/types'
 import { AI_CATEGORY_META } from '@shared/presets'
 import appIcon from '../assets/icon.png'
+
+const TRANSLATE_LANG_STORAGE_KEY = 'miaomail:translateLang'
+
+const TRANSLATE_LANG_OPTIONS: Array<{ value: TranslateTargetLang; label: string }> = [
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'en', label: 'English' },
+  { value: 'ja', label: '日本語' },
+  { value: 'ko', label: '한국어' },
+  { value: 'zh-TW', label: '繁體中文' },
+  { value: 'fr', label: 'Français' },
+  { value: 'de', label: 'Deutsch' },
+  { value: 'es', label: 'Español' }
+]
 
 interface EmailDetailProps {
   email: EmailMessage | null
   busy: boolean
   showImages: boolean
+  onNotify?: (msg: string, tone?: 'info' | 'error') => void
   onToggleImages: () => void
   onRestoreSpam: (email: EmailMessage) => void
   onMarkSpam: (email: EmailMessage) => void
@@ -89,6 +108,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
   email,
   busy,
   showImages,
+  onNotify,
   onToggleImages,
   onRestoreSpam,
   onMarkSpam,
@@ -106,6 +126,90 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
   onForward,
   onReplyAi
 }) => {
+  const [targetLang, setTargetLang] = useState<TranslateTargetLang>(() => {
+    try {
+      const saved = window.localStorage.getItem(TRANSLATE_LANG_STORAGE_KEY)
+      if (saved && TRANSLATE_LANG_OPTIONS.some((item) => item.value === saved)) {
+        return saved as TranslateTargetLang
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'zh-CN'
+  })
+  const [translation, setTranslation] = useState<EmailTranslationResult | null>(null)
+  const [translating, setTranslating] = useState(false)
+  const [viewMode, setViewMode] = useState<'translated' | 'bilingual' | 'original'>('original')
+  const [copied, setCopied] = useState(false)
+  const translateSeqRef = useRef(0)
+
+  useEffect(() => {
+    translateSeqRef.current += 1
+    setTranslation(null)
+    setTranslating(false)
+    setViewMode('original')
+    setCopied(false)
+
+    if (!email?.id) return
+    let cancelled = false
+    void window.mailAgent.ai
+      .getTranslation(email.id, targetLang)
+      .then((cached) => {
+        if (cancelled || !cached) return
+        setTranslation(cached)
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [email?.id, targetLang])
+
+  const handleTranslate = async (lang: TranslateTargetLang = targetLang, force = false): Promise<void> => {
+    if (!email) return
+    const seq = ++translateSeqRef.current
+    const targetEmailId = email.id
+    setTranslating(true)
+    if (viewMode === 'original') setViewMode('translated')
+    try {
+      const res = await window.mailAgent.ai.translateEmail(targetEmailId, lang, force)
+      if (translateSeqRef.current !== seq) return
+      setTranslation(res)
+      setViewMode((prev) => (prev === 'bilingual' ? 'bilingual' : 'translated'))
+    } catch (err) {
+      if (translateSeqRef.current !== seq) return
+      if (!translation) setViewMode('original')
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      if (translateSeqRef.current === seq) setTranslating(false)
+    }
+  }
+
+  const handleLanguageChange = (nextLang: TranslateTargetLang): void => {
+    setTargetLang(nextLang)
+    try {
+      window.localStorage.setItem(TRANSLATE_LANG_STORAGE_KEY, nextLang)
+    } catch {
+      // ignore storage errors
+    }
+    void handleTranslate(nextLang, false)
+  }
+
+  const handleCopyTranslation = async (): Promise<void> => {
+    if (!translation) return
+    const text = translation.translatedSubject
+      ? `${translation.translatedSubject}\n\n${translation.translatedBody}`
+      : translation.translatedBody
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      onNotify?.('译文已复制')
+      setTimeout(() => setCopied(false), 1800)
+    } catch (err) {
+      onNotify?.('复制失败：' + (err instanceof Error ? err.message : String(err)), 'error')
+    }
+  }
+
   const sanitizedHtmlDoc = useMemo(() => {
     if (!email?.htmlBody) return ''
     return buildHtmlDocument(email.htmlBody, showImages)
@@ -174,6 +278,35 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1 app-no-drag">
+          <button
+            onClick={() => {
+              if (translating) return
+              if (translation && viewMode !== 'original') {
+                setViewMode('original')
+              } else if (translation && viewMode === 'original') {
+                setViewMode('translated')
+              } else {
+                void handleTranslate(targetLang, false)
+              }
+            }}
+            disabled={translating}
+            title="使用 AI 翻译此邮件"
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] disabled:opacity-40 transition-colors ${
+              translation && viewMode !== 'original'
+                ? 'bg-[var(--ai-soft)] text-[var(--ai-accent)] font-medium hover:bg-[var(--ai-soft-hover)]'
+                : 'text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+            }`}
+          >
+            {translating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Languages className="w-3.5 h-3.5" />}
+            {translating
+              ? '翻译中…'
+              : translation && viewMode !== 'original'
+                ? '译文中'
+                : translation
+                  ? '查看译文'
+                  : '翻译'}
+          </button>
+
           <button
             onClick={() => onTriageOne(email)}
             disabled={busy}
@@ -382,21 +515,132 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
             </div>
           )}
 
-          <div className="pt-1 select-text">
-            {email.htmlBody && !isSpam ? (
-              <iframe
-                title="email-html-content"
-                sandbox="allow-popups"
-                srcDoc={sanitizedHtmlDoc}
-                className="w-full rounded-lg bg-white border border-[var(--separator)]"
-                style={{ height: 'max(420px, calc(100vh - 320px))' }}
-              />
-            ) : (
-              <div className="whitespace-pre-wrap text-[14px] leading-7 text-[var(--label)] break-words">
-                {email.textBody || email.snippet || '(无正文)'}
+          {viewMode !== 'original' && (translating || translation) && (
+            <div className="rounded-xl p-4 bg-[var(--bg-secondary)] border border-[var(--separator)] space-y-3 select-text">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ai-accent)]">
+                    <Languages className="w-3.5 h-3.5" />
+                    AI 翻译
+                  </span>
+                  {translation?.detectedSourceLang && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.08] text-[var(--label-secondary)]">
+                      {translation.detectedSourceLang} →
+                    </span>
+                  )}
+                  <select
+                    value={targetLang}
+                    disabled={translating}
+                    onChange={(e) => handleLanguageChange(e.target.value as TranslateTargetLang)}
+                    className="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg)] border border-[var(--separator)] text-[var(--label)] outline-none cursor-pointer"
+                  >
+                    {TRANSLATE_LANG_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <div className="inline-flex items-center rounded-md bg-[var(--bg)] border border-[var(--separator)] p-0.5 text-[11px]">
+                    {(
+                      [
+                        { id: 'translated', label: '译文' },
+                        { id: 'bilingual', label: '对照' },
+                        { id: 'original', label: '原文' }
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        onClick={() => setViewMode(tab.id)}
+                        className={`px-2 py-0.5 rounded transition-colors ${
+                          viewMode === tab.id
+                            ? 'bg-[var(--ai-soft)] text-[var(--ai-accent)] font-medium'
+                            : 'text-[var(--label-secondary)] hover:text-[var(--label)]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {translation && (
+                    <button
+                      onClick={() => void handleCopyTranslation()}
+                      title="复制译文"
+                      className="p-1 rounded-md text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                    >
+                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  )}
+
+                  <button
+                    onClick={() => void handleTranslate(targetLang, true)}
+                    disabled={translating}
+                    title="重新翻译"
+                    className="p-1 rounded-md text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${translating ? 'animate-spin' : ''}`} />
+                  </button>
+
+                  <button
+                    onClick={() => setViewMode('original')}
+                    title="收起译文"
+                    className="p-1 rounded-md text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-            )}
-          </div>
+
+              {translating && !translation ? (
+                <div className="flex items-center gap-2 py-2 text-[13px] text-[var(--label-secondary)]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--ai-accent)]" />
+                  正在翻译邮件内容…
+                </div>
+              ) : (
+                translation && (
+                  <div className="space-y-2.5">
+                    {translation.translatedSubject && translation.translatedSubject !== email.subject && (
+                      <div className="text-[16px] font-semibold leading-snug pb-2 border-b border-[var(--separator)] text-[var(--label)]">
+                        {translation.translatedSubject}
+                      </div>
+                    )}
+                    <div className="whitespace-pre-wrap text-[14px] leading-7 text-[var(--label)] break-words">
+                      {translation.translatedBody}
+                    </div>
+                    {translation.truncated && (
+                      <div className="text-[11px] text-[var(--label-secondary)] pt-1">
+                        邮件正文较长，已翻译前 12,000 字。
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
+            </div>
+          )}
+
+          {(viewMode === 'original' || viewMode === 'bilingual' || !translation) && (
+            <div className="pt-1 select-text">
+              {viewMode === 'bilingual' && translation && (
+                <div className="text-[11px] font-medium text-[var(--label-secondary)] mb-2">原文内容</div>
+              )}
+              {email.htmlBody && !isSpam ? (
+                <iframe
+                  title="email-html-content"
+                  sandbox="allow-popups"
+                  srcDoc={sanitizedHtmlDoc}
+                  className="w-full rounded-lg bg-white border border-[var(--separator)]"
+                  style={{ height: 'max(420px, calc(100vh - 320px))' }}
+                />
+              ) : (
+                <div className="whitespace-pre-wrap text-[14px] leading-7 text-[var(--label)] break-words">
+                  {email.textBody || email.snippet || '(无正文)'}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5 pt-2 pb-4 text-[11px] text-[var(--label-secondary)]">
             <ShieldCheck className="w-3.5 h-3.5" />

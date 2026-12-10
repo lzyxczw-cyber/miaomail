@@ -5,7 +5,9 @@ import {
   Sparkles,
   Cpu,
   ListChecks,
-  Clock,
+  Bell,
+  Cloud,
+  FolderOpen,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -15,11 +17,23 @@ import {
   Trash2,
   Plus
 } from 'lucide-react'
-import type { AiCategory, AiConfig, AiRule, McpActivityLog, McpStatus } from '@shared/types'
+import type {
+  AiCategory,
+  AiConfig,
+  AiRule,
+  AppPreferences,
+  ICloudSyncConfig,
+  ICloudSyncStatus,
+  McpActivityLog,
+  McpStatus,
+  NewMailNotifyMode
+} from '@shared/types'
 import { AI_CATEGORY_META, AI_PROVIDER_PRESETS } from '@shared/presets'
 
+export type SettingsTab = 'ai' | 'rules' | 'notify' | 'icloud' | 'mcp'
+
 interface SettingsModalProps {
-  initialTab?: 'ai' | 'rules' | 'mcp' | 'report'
+  initialTab?: SettingsTab | 'report'
   onClose: () => void
   onMcpUpdated: (status: McpStatus) => void
   notify: (text: string, tone?: 'info' | 'error') => void
@@ -33,7 +47,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   notify,
   notifyError
 }) => {
-  const [tab, setTab] = useState<'ai' | 'rules' | 'mcp' | 'report'>(initialTab)
+  const [tab, setTab] = useState<SettingsTab>(initialTab === 'report' ? 'notify' : initialTab)
 
   // AI config state
   const [aiCfg, setAiCfg] = useState<AiConfig | null>(null)
@@ -65,9 +79,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [mcpLogs, setMcpLogs] = useState<McpActivityLog[]>([])
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
+  // Preferences & Notification state
+  const [prefs, setPrefs] = useState<AppPreferences | null>(null)
+  const [savingPrefs, setSavingPrefs] = useState(false)
+
+  // iCloud Sync state
+  const [icloud, setIcloud] = useState<ICloudSyncStatus | null>(null)
+  const [syncingIcloud, setSyncingIcloud] = useState(false)
+  const [icloudSummary, setIcloudSummary] = useState<string | null>(null)
+
   useEffect(() => {
     window.mailAgent.ai.getConfig().then((c) => setAiCfg(c)).catch(notifyError)
     window.mailAgent.rules.list().then((r) => setRules(r)).catch(notifyError)
+    window.mailAgent.prefs.get().then((p) => setPrefs(p)).catch(notifyError)
+    window.mailAgent.icloud.status().then((s) => setIcloud(s)).catch(notifyError)
     window.mailAgent.mcp
       .getStatus()
       .then((s) => {
@@ -78,6 +103,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .catch(notifyError)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  const handleUpdatePrefs = async (patch: Partial<AppPreferences>) => {
+    setSavingPrefs(true)
+    try {
+      const saved = await window.mailAgent.prefs.save(patch)
+      setPrefs(saved)
+      notify('通知与收信设置已保存')
+    } catch (err) {
+      notifyError(err)
+    } finally {
+      setSavingPrefs(false)
+    }
+  }
+
+  const handleConfigureICloud = async (patch: Partial<ICloudSyncConfig>) => {
+    try {
+      const next = await window.mailAgent.icloud.configure(patch)
+      setIcloud(next)
+      if (patch.enabled) {
+        await handleSyncICloudNow()
+      }
+    } catch (err) {
+      notifyError(err)
+    }
+  }
+
+  const handleSyncICloudNow = async () => {
+    setSyncingIcloud(true)
+    setIcloudSummary(null)
+    try {
+      const res = await window.mailAgent.icloud.syncNow()
+      const status = await window.mailAgent.icloud.status()
+      setIcloud(status)
+      if (!res.ok) {
+        setIcloudSummary(res.error || '同步失败')
+        notify(res.error || 'iCloud 同步失败', 'error')
+      } else {
+        const msg = `同步完成：拉取规则 ${res.pulled.rules}、账号 ${res.pulled.accounts}、分拣 ${res.pulled.triage}；上传规则 ${res.pushed.rules}、账号 ${res.pushed.accounts}、分拣 ${res.pushed.triage}`
+        setIcloudSummary(msg)
+        notify('iCloud 配置同步完成')
+      }
+    } catch (err) {
+      notifyError(err)
+    } finally {
+      setSyncingIcloud(false)
+    }
+  }
 
   // 设置页打开时实时追加 MCP 调用记录
   useEffect(() => {
@@ -331,10 +403,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className="w-full max-w-[700px] h-[82vh] rounded-2xl bg-[var(--bg)] border border-[var(--separator)] shadow-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-[740px] h-[84vh] rounded-2xl bg-[var(--bg)] border border-[var(--separator)] shadow-2xl overflow-hidden flex flex-col">
         <div className="px-5 pt-3.5 pb-0 border-b border-[var(--separator)] shrink-0">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-[15px] font-semibold">设置与 Agent 互联</h3>
+            <h3 className="text-[15px] font-semibold">设置与互联</h3>
             <button
               onClick={onClose}
               aria-label="关闭设置"
@@ -343,20 +415,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 overflow-x-auto">
             {[
-              { id: 'ai', label: 'AI 模型 (BYOK)', icon: Sparkles },
-              { id: 'rules', label: '智能分拣规则', icon: ListChecks },
-              { id: 'report', label: '邮件简报', icon: Clock },
-              { id: 'mcp', label: 'MCP 服务 (Agent 互联)', icon: Cpu }
+              { id: 'ai', label: 'AI 模型', icon: Sparkles },
+              { id: 'rules', label: '智能规则', icon: ListChecks },
+              { id: 'notify', label: '通知与收信', icon: Bell },
+              { id: 'icloud', label: 'iCloud 同步', icon: Cloud },
+              { id: 'mcp', label: 'MCP 服务', icon: Cpu }
             ].map((item) => {
               const Icon = item.icon
               const active = tab === item.id
               return (
                 <button
                   key={item.id}
-                  onClick={() => setTab(item.id as 'ai' | 'rules' | 'mcp' | 'report')}
-                  className={`inline-flex items-center gap-1.5 pb-2.5 text-[13px] font-medium border-b-2 transition-colors ${
+                  onClick={() => setTab(item.id as SettingsTab)}
+                  className={`inline-flex items-center gap-1.5 pb-2.5 text-[13px] font-medium border-b-2 transition-colors shrink-0 ${
                     active
                       ? 'border-[var(--tint)] text-[var(--tint-text)]'
                       : 'border-transparent text-[var(--label-secondary)] hover:text-[var(--label)]'
@@ -371,7 +444,208 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">
-          {tab === 'report' && <ReportSettings />}
+          {tab === 'notify' && (
+            <div className="space-y-6">
+              {prefs && (
+                <section className="space-y-4">
+                  <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] space-y-4">
+                    <div>
+                      <div className="text-[13px] font-semibold">新邮件即时系统通知</div>
+                      <p className="text-[12px] text-[var(--label-secondary)] mt-0.5">
+                        后台拉取到新邮件时弹出 macOS 通知，点击通知可直接打开对应邮件。
+                      </p>
+                      <div className="grid grid-cols-3 gap-2 mt-2.5">
+                        {(
+                          [
+                            { id: 'all', title: '全部新邮件', desc: '收件箱新未读即提醒' },
+                            { id: 'important', title: '仅重要 / 高优', desc: '需开启 AI 自动分拣' },
+                            { id: 'off', title: '关闭即时通知', desc: '仅静默同步更新未读' }
+                          ] as Array<{ id: NewMailNotifyMode; title: string; desc: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={savingPrefs}
+                            onClick={() => void handleUpdatePrefs({ newMailNotify: opt.id })}
+                            className={`p-2.5 rounded-lg border text-left transition-colors ${
+                              prefs.newMailNotify === opt.id
+                                ? 'border-[var(--tint)] bg-[var(--tint-soft)] text-[var(--tint-text)]'
+                                : 'border-[var(--separator)] bg-[var(--bg)] hover:bg-black/5 dark:hover:bg-white/5'
+                            }`}
+                          >
+                            <div className="text-[12px] font-medium">{opt.title}</div>
+                            <div className="text-[11px] opacity-75 mt-0.5">{opt.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="flex items-center justify-between pt-3 border-t border-[var(--separator)] cursor-pointer">
+                      <div>
+                        <div className="text-[13px] font-medium">Dock 图标显示未读邮件数角标</div>
+                        <div className="text-[11px] text-[var(--label-secondary)]">
+                          在 macOS 程序坞图标右上角实时显示收件箱未读数（超过 99 显示 99+）。
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={prefs.dockBadgeEnabled}
+                        disabled={savingPrefs}
+                        onChange={(e) => void handleUpdatePrefs({ dockBadgeEnabled: e.target.checked })}
+                      />
+                    </label>
+
+                    <div className="pt-3 border-t border-[var(--separator)] space-y-2.5">
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <div>
+                          <div className="text-[13px] font-medium">后台定时自动收信（独立于 AI 开关）</div>
+                          <div className="text-[11px] text-[var(--label-secondary)]">
+                            无需配置 AI 模型与 API Key，客户端运行期间也会按设定间隔自动拉取新邮件。
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={prefs.autoSyncEnabled}
+                          disabled={savingPrefs}
+                          onChange={(e) => void handleUpdatePrefs({ autoSyncEnabled: e.target.checked })}
+                        />
+                      </label>
+                      {prefs.autoSyncEnabled && (
+                        <div className="flex items-center gap-2 text-[12px]">
+                          <span className="text-[var(--label-secondary)]">同步间隔</span>
+                          <select
+                            value={prefs.syncIntervalMinutes}
+                            disabled={savingPrefs}
+                            onChange={(e) => void handleUpdatePrefs({ syncIntervalMinutes: Number(e.target.value) })}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--separator)] text-[12px]"
+                          >
+                            {[1, 3, 5, 10, 15, 30, 60].map((m) => (
+                              <option key={m} value={m}>
+                                每 {m} 分钟
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              <div className="pt-2 border-t border-[var(--separator)]">
+                <ReportSettings />
+              </div>
+            </div>
+          )}
+
+          {tab === 'icloud' && icloud && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className={`w-2.5 h-2.5 rounded-full ${icloud.available ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+                    <span className="text-[13px] font-semibold">
+                      iCloud Drive 配置同步（{icloud.available ? '云盘已就绪' : '未检测到 iCloud Drive'}）
+                    </span>
+                  </div>
+                  <p className="text-[12px] text-[var(--label-secondary)] mt-1">
+                    在多台 Mac 间通过 iCloud Drive 自动同步非敏感配置与 AI 分拣结果，节省重复 AI 调用费用。
+                  </p>
+                  <p className="text-[11px] font-mono text-[var(--label-secondary)] mt-1 truncate" title={icloud.syncDir}>
+                    目录：{icloud.syncDir}
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[12px] font-medium shrink-0 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={icloud.enabled}
+                    disabled={!icloud.available}
+                    onChange={(e) => void handleConfigureICloud({ enabled: e.target.checked })}
+                  />
+                  启用同步
+                </label>
+              </div>
+
+              <div className="p-4 rounded-xl border border-[var(--separator)] space-y-3">
+                <div className="text-[12px] font-semibold text-[var(--label-secondary)]">选择同步内容（不含任何明文密码或 API Key）</div>
+                {(
+                  [
+                    {
+                      key: 'syncRules',
+                      title: '自然语言智能分拣规则',
+                      desc: '多台 Mac 共享规则列表（按更新时间双向合并，含删除状态）。'
+                    },
+                    {
+                      key: 'syncPreferences',
+                      title: 'AI 模型参数、通知与简报偏好',
+                      desc: '同步服务商、模型名称、Base URL 与通知/简报时间（不包含 API Key）。'
+                    },
+                    {
+                      key: 'syncAccountsMeta',
+                      title: '邮箱账号列表与服务器设置',
+                      desc: '同步邮箱地址与 IMAP/SMTP 配置；新设备出于安全需手动补填一次授权码。'
+                    },
+                    {
+                      key: 'syncTriage',
+                      title: 'AI 摘要、分类与归档状态（近 6 个月）',
+                      desc: '按邮件 Message-ID 按月分片合并，另一台 Mac 无需重复花钱跑 AI 分拣。'
+                    }
+                  ] as const
+                ).map((item) => (
+                  <label key={item.key} className="flex items-center justify-between py-1 cursor-pointer">
+                    <div className="pr-4">
+                      <div className="text-[13px] font-medium">{item.title}</div>
+                      <div className="text-[11px] text-[var(--label-secondary)]">{item.desc}</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={icloud[item.key]}
+                      onChange={(e) => void handleConfigureICloud({ [item.key]: e.target.checked })}
+                    />
+                  </label>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <div className="text-[12px] text-[var(--label-secondary)]">
+                  {icloud.lastSyncAt
+                    ? `上次同步：${new Date(icloud.lastSyncAt).toLocaleString('zh-CN')}`
+                    : '尚未同步'}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void window.mailAgent.icloud.openFolder()}
+                    disabled={!icloud.available}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-40"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    在 Finder 中打开
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncICloudNow()}
+                    disabled={!icloud.available || syncingIcloud}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-medium bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white disabled:opacity-40"
+                  >
+                    {syncingIcloud ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    立即同步
+                  </button>
+                </div>
+              </div>
+
+              {icloudSummary && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] text-[12px]">
+                  {icloudSummary}
+                </div>
+              )}
+              {icloud.lastError && !icloudSummary && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 text-[12px]">
+                  {icloud.lastError}
+                </div>
+              )}
+            </div>
+          )}
           {tab === 'ai' && aiCfg && (
             <div className="space-y-4">
               <div>

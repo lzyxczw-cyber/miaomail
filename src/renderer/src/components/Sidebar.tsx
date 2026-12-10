@@ -38,7 +38,7 @@ interface SidebarProps {
   onAddAccount: () => void
   onEditAccount: (account: Account) => void
   onDeleteAccount: (account: Account) => Promise<void>
-  onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp' | 'report') => void
+  onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp' | 'notify' | 'icloud') => void
   onOpenChat: () => void
 }
 
@@ -254,20 +254,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onSelectAccount(acc.id)
                     setMenuFor(null)
                   }}
-                  title={acc.lastError ? `上次同步失败：${acc.lastError}` : acc.email}
+                  title={
+                    acc.hasPassword === false
+                      ? '来自 iCloud 同步，点击右侧「⋯ → 编辑账号」补充授权码'
+                      : acc.lastError
+                        ? `上次同步失败：${acc.lastError}`
+                        : acc.email
+                  }
                   className={`${itemBase} pr-8 ${selectedAccountId === acc.id ? itemActive : itemInactive}`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
-                        acc.syncStatus === 'error'
-                          ? 'bg-red-500'
-                          : acc.syncStatus === 'syncing'
-                            ? 'bg-amber-400 animate-pulse'
-                            : 'bg-emerald-500'
+                        acc.hasPassword === false
+                          ? 'bg-amber-500'
+                          : acc.syncStatus === 'error'
+                            ? 'bg-red-500'
+                            : acc.syncStatus === 'syncing'
+                              ? 'bg-amber-400 animate-pulse'
+                              : 'bg-emerald-500'
                       }`}
                     />
                     <span className="truncate">{acc.name || acc.email}</span>
+                    {acc.hasPassword === false && (
+                      <span className="text-[10px] px-1 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                        需授权
+                      </span>
+                    )}
                   </span>
                 </button>
                 <button

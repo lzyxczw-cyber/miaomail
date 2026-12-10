@@ -246,7 +246,7 @@ export class MailService {
   async syncAccount(
     accountId: string,
     options: { maxFetchPerFolder?: number } = {}
-  ): Promise<{ fetched: number; newEmails: EmailMessage[]; folders: Record<string, number> }> {
+  ): Promise<{ fetched: number; newEmails: EmailMessage[]; folders: Record<string, number>; isInitialInboxSync: boolean }> {
     const account = this.db.getAccountWithPassword(accountId)
     if (!account) {
       throw new Error('找不到对应的邮箱账号')
@@ -254,7 +254,12 @@ export class MailService {
 
     if (account.imapHost === 'imap.demo.local') {
       this.db.updateAccountSyncState(accountId, 'idle', null, true)
-      return { fetched: 0, newEmails: [], folders: {} }
+      return { fetched: 0, newEmails: [], folders: {}, isInitialInboxSync: false }
+    }
+
+    if (!account.password) {
+      this.db.updateAccountSyncState(accountId, 'idle', '来自 iCloud 同步，请编辑并补充授权码', false)
+      return { fetched: 0, newEmails: [], folders: {}, isInitialInboxSync: false }
     }
 
     this.db.updateAccountSyncState(accountId, 'syncing', null, false)
@@ -263,6 +268,7 @@ export class MailService {
     const newEmails: EmailMessage[] = []
     const folders: Record<string, number> = {}
     const maxFetch = Math.min(Math.max(options.maxFetchPerFolder ?? 40, 1), MAX_FETCH_PER_SYNC)
+    let isInitialInboxSync = false
 
     try {
       await client.connect()
@@ -283,6 +289,9 @@ export class MailService {
             if (!mailbox || typeof mailbox === 'boolean' || mailbox.uidValidity == null) continue
             const uidValidity = String(mailbox.uidValidity)
             const prepared = this.db.prepareFolder(accountId, target.appFolder, uidValidity)
+            if (target.appFolder === 'INBOX' && prepared.highestUid === 0) {
+              isInitialInboxSync = true
+            }
             const total = mailbox.exists
             if (total <= 0) {
               this.db.setSyncState(accountId, target.appFolder, {
@@ -367,7 +376,7 @@ export class MailService {
       await this.syncFlags(client, accountId, folderPaths)
       await client.logout().catch(() => {})
       this.db.updateAccountSyncState(accountId, 'idle', null, true)
-      return { fetched: newEmails.length, newEmails, folders }
+      return { fetched: newEmails.length, newEmails, folders, isInitialInboxSync }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       this.db.updateAccountSyncState(accountId, 'error', msg, false)

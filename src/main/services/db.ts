@@ -14,14 +14,18 @@ import type {
   AiPriority,
   AiRule,
   AiTriageResult,
+  AppPreferences,
   Draft,
   EmailAttachment,
   EmailListFilter,
   EmailListResult,
   EmailMessage,
   EmailSummary,
+  EmailTranslationResult,
   FolderCounts,
-  McpConfig
+  ICloudSyncConfig,
+  McpConfig,
+  TranslateTargetLang
 } from '@shared/types'
 import { decryptSecret, encryptSecret } from './secret'
 import { htmlToText, makeSnippet, toLikePattern } from './text'
@@ -30,6 +34,39 @@ import { removeEmailAttachments } from './attachments'
 type RowObject = Record<string, SqlValue>
 
 const SCHEMA_VERSION = 2
+
+export interface SyncedRuleRecord extends AiRule {
+  updatedAt: string
+  deletedAt: string | null
+}
+
+export interface SyncedAccountMeta {
+  email: string
+  name: string
+  provider: Account['provider']
+  imapHost: string
+  imapPort: number
+  imapSecure: boolean
+  smtpHost: string
+  smtpPort: number
+  smtpSecure: boolean
+  username: string
+  updatedAt: string
+  deletedAt: string | null
+}
+
+export interface SyncedTriageRecord {
+  messageId: string
+  date: string
+  aiCategory: AiCategory | null
+  aiPriority: AiPriority | null
+  aiSummary: string | null
+  aiActionItems: string[]
+  aiNeedsReply: boolean
+  isArchived: boolean
+  spamReason: string | null
+  updatedAt: string
+}
 
 export interface SyncFolderState {
   uidValidity: string | null
@@ -202,6 +239,17 @@ export class DatabaseService {
         detail TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS email_translations (
+        email_id TEXT NOT NULL,
+        target_lang TEXT NOT NULL,
+        detected_source_lang TEXT,
+        translated_subject TEXT NOT NULL,
+        translated_body TEXT NOT NULL,
+        truncated INTEGER NOT NULL DEFAULT 0,
+        translated_at TEXT NOT NULL,
+        PRIMARY KEY (email_id, target_lang)
+      );
     `)
   }
 
@@ -219,11 +267,17 @@ export class DatabaseService {
     this.addColumnIfMissing('emails', 'is_deleted', 'INTEGER NOT NULL DEFAULT 0')
     this.addColumnIfMissing('emails', 'flags_dirty', 'INTEGER NOT NULL DEFAULT 0')
     this.addColumnIfMissing('emails', 'uid_validity', 'TEXT')
+    this.addColumnIfMissing('emails', 'triage_updated_at', 'TEXT')
+    this.addColumnIfMissing('accounts', 'updated_at', 'TEXT')
+    this.addColumnIfMissing('ai_rules', 'updated_at', 'TEXT')
+    this.addColumnIfMissing('ai_rules', 'deleted_at', 'TEXT')
     this.addColumnIfMissing('drafts', 'bcc_addresses', "TEXT NOT NULL DEFAULT ''")
     this.addColumnIfMissing('drafts', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'")
     this.addColumnIfMissing('drafts', 'body_html', "TEXT NOT NULL DEFAULT ''")
     this.addColumnIfMissing('drafts', 'imap_uid', 'INTEGER')
     this.addColumnIfMissing('drafts', 'imap_folder', 'TEXT')
+    this.db.run('UPDATE accounts SET updated_at = COALESCE(updated_at, created_at) WHERE updated_at IS NULL')
+    this.db.run('UPDATE ai_rules SET updated_at = COALESCE(updated_at, created_at) WHERE updated_at IS NULL')
     this.db.run('CREATE INDEX IF NOT EXISTS idx_emails_deleted ON emails(is_deleted, folder)')
     this.db.run('CREATE INDEX IF NOT EXISTS idx_emails_message_id ON emails(account_id, message_id)')
     this.setSettingRaw('schema_version', String(SCHEMA_VERSION))
@@ -427,18 +481,20 @@ export class DatabaseService {
   // ---------- Accounts ----------
 
   private mapAccount(row: RowObject): Account {
+    const imapHost = String(row.imap_host)
     return {
       id: String(row.id),
       name: String(row.name),
       email: String(row.email),
       provider: String(row.provider) as Account['provider'],
-      imapHost: String(row.imap_host),
+      imapHost,
       imapPort: Number(row.imap_port),
       imapSecure: Boolean(row.imap_secure),
       smtpHost: String(row.smtp_host),
       smtpPort: Number(row.smtp_port),
       smtpSecure: Boolean(row.smtp_secure),
       username: String(row.username),
+      hasPassword: imapHost === 'imap.demo.local' || Boolean(row.password_enc),
       createdAt: String(row.created_at),
       lastSyncAt: row.last_sync_at ? String(row.last_sync_at) : null,
       syncStatus: String(row.sync_status) as Account['syncStatus'],
@@ -477,7 +533,7 @@ export class DatabaseService {
             name = ?, email = ?, provider = ?,
             imap_host = ?, imap_port = ?, imap_secure = ?,
             smtp_host = ?, smtp_port = ?, smtp_secure = ?,
-            username = ?, password_enc = ?
+            username = ?, password_enc = ?, updated_at = ?
           WHERE id = ?`,
           [
             input.name,
@@ -491,6 +547,7 @@ export class DatabaseService {
             input.smtpSecure ? 1 : 0,
             input.username,
             passwordEnc,
+            now,
             input.id
           ]
         )
@@ -505,8 +562,8 @@ export class DatabaseService {
         id, name, email, provider,
         imap_host, imap_port, imap_secure,
         smtp_host, smtp_port, smtp_secure,
-        username, password_enc, created_at, sync_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle')`,
+        username, password_enc, created_at, updated_at, sync_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle')`,
       [
         id,
         input.name,
@@ -520,6 +577,7 @@ export class DatabaseService {
         input.smtpSecure ? 1 : 0,
         input.username,
         passwordEnc,
+        now,
         now
       ]
     )
@@ -528,6 +586,10 @@ export class DatabaseService {
 
   /** 删除账号时清理其邮件正文、附件文件、草稿、同步状态与相关日志 */
   deleteAccount(id: string): void {
+    const existing = this.getAccount(id)
+    if (existing && existing.imapHost !== 'imap.demo.local') {
+      this.recordDeletedAccountEmail(existing.email)
+    }
     const rows = this.queryAll('SELECT id FROM emails WHERE account_id = ?', [id])
     for (const row of rows) {
       removeEmailAttachments(String(row.id))
@@ -1090,6 +1152,10 @@ export class DatabaseService {
 
     const shouldMarkDirty = options.markDirty ?? (patch.isRead !== undefined || patch.isStarred !== undefined)
     if (shouldMarkDirty) sets.push('flags_dirty = 1')
+    if (patch.isArchived !== undefined || patch.aiCategory !== undefined || patch.spamReason !== undefined) {
+      sets.push('triage_updated_at = ?')
+      params.push(new Date().toISOString())
+    }
 
     this.runSql(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`, [...params, id])
     this.logAction(actor, 'update_email', id, JSON.stringify(patch))
@@ -1111,18 +1177,28 @@ export class DatabaseService {
 
   deleteEmailPermanently(id: string): void {
     removeEmailAttachments(id)
+    this.runSql('DELETE FROM email_translations WHERE email_id = ?', [id])
     this.runSql('DELETE FROM emails WHERE id = ?', [id])
     this.logAction('user', 'delete_email', id, '')
   }
 
   markSpam(id: string, reason: string): EmailMessage | null {
-    this.runSql("UPDATE emails SET spam_reason = ?, is_archived = 0 WHERE id = ?", [reason || '手动标记为垃圾邮件', id])
+    const now = new Date().toISOString()
+    this.runSql("UPDATE emails SET spam_reason = ?, is_archived = 0, triage_updated_at = ? WHERE id = ?", [
+      reason || '手动标记为垃圾邮件',
+      now,
+      id
+    ])
     this.logAction('user', 'mark_spam', id, reason)
     return this.getEmailById(id)
   }
 
   restoreSpam(id: string): void {
-    this.runSql("UPDATE emails SET spam_reason = '', is_archived = 0 WHERE id = ? AND COALESCE(spam_reason, '') <> ''", [id])
+    const now = new Date().toISOString()
+    this.runSql(
+      "UPDATE emails SET spam_reason = '', is_archived = 0, triage_updated_at = ? WHERE id = ? AND COALESCE(spam_reason, '') <> ''",
+      [now, id]
+    )
     this.logAction('user', 'restore_spam', id, '')
   }
 
@@ -1131,11 +1207,12 @@ export class DatabaseService {
    * preserveSpam=true 时不会因为模型这次没给理由就取消垃圾标记（只有用户显式恢复才清空）。
    */
   saveEmailTriage(id: string, triage: AiTriageResult, options: { preserveSpam?: boolean } = {}): EmailMessage | null {
+    const now = new Date().toISOString()
     if (options.preserveSpam) {
       this.runSql(
         `UPDATE emails SET
           ai_category = ?, ai_priority = ?, ai_summary = ?, ai_action_items_json = ?,
-          ai_needs_reply = ?, ai_processed_at = ?
+          ai_needs_reply = ?, ai_processed_at = ?, triage_updated_at = ?
         WHERE id = ?`,
         [
           triage.category,
@@ -1143,7 +1220,8 @@ export class DatabaseService {
           triage.summary,
           JSON.stringify(triage.actionItems || []),
           triage.needsReply ? 1 : 0,
-          new Date().toISOString(),
+          now,
+          now,
           id
         ]
       )
@@ -1153,7 +1231,7 @@ export class DatabaseService {
           ai_category = ?, ai_priority = ?, ai_summary = ?, ai_action_items_json = ?,
           ai_needs_reply = ?,
           spam_reason = CASE WHEN folder = 'INBOX' AND COALESCE(spam_reason, '') = '' THEN ? ELSE spam_reason END,
-          ai_processed_at = ?
+          ai_processed_at = ?, triage_updated_at = ?
         WHERE id = ?`,
         [
           triage.category,
@@ -1162,7 +1240,8 @@ export class DatabaseService {
           JSON.stringify(triage.actionItems || []),
           triage.needsReply ? 1 : 0,
           triage.spamReason,
-          new Date().toISOString(),
+          now,
+          now,
           id
         ]
       )
@@ -1359,12 +1438,15 @@ export class DatabaseService {
       action: String(row.action) as AiRule['action'],
       targetCategory: row.target_category ? (String(row.target_category) as AiCategory) : null,
       enabled: Boolean(row.enabled),
-      createdAt: String(row.created_at)
+      createdAt: String(row.created_at),
+      updatedAt: row.updated_at ? String(row.updated_at) : String(row.created_at)
     }
   }
 
   listRules(): AiRule[] {
-    return this.queryAll('SELECT * FROM ai_rules ORDER BY created_at DESC').map((r) => this.mapRule(r))
+    return this.queryAll('SELECT * FROM ai_rules WHERE deleted_at IS NULL ORDER BY created_at DESC').map((r) =>
+      this.mapRule(r)
+    )
   }
 
   saveRule(input: {
@@ -1375,24 +1457,26 @@ export class DatabaseService {
     targetCategory?: AiCategory | null
     enabled?: boolean
   }): AiRule {
+    const now = new Date().toISOString()
     const id = input.id || crypto.randomUUID()
     const existing = this.queryOne('SELECT id FROM ai_rules WHERE id = ?', [id])
     if (existing) {
       this.runSql(
-        'UPDATE ai_rules SET name = ?, instruction = ?, action = ?, target_category = ?, enabled = ? WHERE id = ?',
-        [input.name, input.instruction, input.action, input.targetCategory || null, input.enabled === false ? 0 : 1, id]
+        'UPDATE ai_rules SET name = ?, instruction = ?, action = ?, target_category = ?, enabled = ?, updated_at = ?, deleted_at = NULL WHERE id = ?',
+        [input.name, input.instruction, input.action, input.targetCategory || null, input.enabled === false ? 0 : 1, now, id]
       )
     } else {
       this.runSql(
-        'INSERT INTO ai_rules (id, name, instruction, action, target_category, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [id, input.name, input.instruction, input.action, input.targetCategory || null, input.enabled === false ? 0 : 1, new Date().toISOString()]
+        'INSERT INTO ai_rules (id, name, instruction, action, target_category, enabled, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+        [id, input.name, input.instruction, input.action, input.targetCategory || null, input.enabled === false ? 0 : 1, now, now]
       )
     }
     return this.mapRule(this.queryOne('SELECT * FROM ai_rules WHERE id = ?', [id])!)
   }
 
   deleteRule(id: string): void {
-    this.runSql('DELETE FROM ai_rules WHERE id = ?', [id])
+    const now = new Date().toISOString()
+    this.runSql('UPDATE ai_rules SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id])
   }
 
   // ---------- Configs ----------
@@ -1732,5 +1816,386 @@ export class DatabaseService {
     }
 
     return { account, count: samples.length }
+  }
+
+  // ---------- App Preferences & iCloud Sync Helpers ----------
+
+  getAppPreferences(): AppPreferences {
+    const fallback: AppPreferences = {
+      newMailNotify: 'all',
+      dockBadgeEnabled: true,
+      autoSyncEnabled: true,
+      syncIntervalMinutes: 5
+    }
+    const parsed = this.readSettingJson<AppPreferences>('app_preferences', fallback)
+    const notify = parsed.newMailNotify === 'important' || parsed.newMailNotify === 'off' ? parsed.newMailNotify : 'all'
+    const interval = Number(parsed.syncIntervalMinutes)
+    return {
+      newMailNotify: notify,
+      dockBadgeEnabled: typeof parsed.dockBadgeEnabled === 'boolean' ? parsed.dockBadgeEnabled : true,
+      autoSyncEnabled: typeof parsed.autoSyncEnabled === 'boolean' ? parsed.autoSyncEnabled : true,
+      syncIntervalMinutes: Number.isFinite(interval) ? Math.min(60, Math.max(1, Math.round(interval))) : 5,
+      updatedAt: parsed.updatedAt
+    }
+  }
+
+  saveAppPreferences(patch: Partial<AppPreferences>, options: { preserveUpdatedAt?: string } = {}): AppPreferences {
+    const current = this.getAppPreferences()
+    const mergedInterval = Number(patch.syncIntervalMinutes ?? current.syncIntervalMinutes)
+    const next: AppPreferences = {
+      newMailNotify:
+        patch.newMailNotify === 'all' || patch.newMailNotify === 'important' || patch.newMailNotify === 'off'
+          ? patch.newMailNotify
+          : current.newMailNotify,
+      dockBadgeEnabled:
+        typeof patch.dockBadgeEnabled === 'boolean' ? patch.dockBadgeEnabled : current.dockBadgeEnabled,
+      autoSyncEnabled: typeof patch.autoSyncEnabled === 'boolean' ? patch.autoSyncEnabled : current.autoSyncEnabled,
+      syncIntervalMinutes: Number.isFinite(mergedInterval)
+        ? Math.min(60, Math.max(1, Math.round(mergedInterval)))
+        : current.syncIntervalMinutes,
+      updatedAt: options.preserveUpdatedAt || new Date().toISOString()
+    }
+    this.setSettingRaw('app_preferences', JSON.stringify(next))
+    return next
+  }
+
+  getICloudSyncConfig(): ICloudSyncConfig {
+    const fallback: ICloudSyncConfig = {
+      enabled: false,
+      syncPreferences: true,
+      syncRules: true,
+      syncAccountsMeta: true,
+      syncTriage: true
+    }
+    const parsed = this.readSettingJson<ICloudSyncConfig>('icloud_sync_config', fallback)
+    return {
+      enabled: Boolean(parsed.enabled),
+      syncPreferences: parsed.syncPreferences !== false,
+      syncRules: parsed.syncRules !== false,
+      syncAccountsMeta: parsed.syncAccountsMeta !== false,
+      syncTriage: parsed.syncTriage !== false
+    }
+  }
+
+  saveICloudSyncConfig(patch: Partial<ICloudSyncConfig>): ICloudSyncConfig {
+    const current = this.getICloudSyncConfig()
+    const next: ICloudSyncConfig = {
+      enabled: patch.enabled ?? current.enabled,
+      syncPreferences: patch.syncPreferences ?? current.syncPreferences,
+      syncRules: patch.syncRules ?? current.syncRules,
+      syncAccountsMeta: patch.syncAccountsMeta ?? current.syncAccountsMeta,
+      syncTriage: patch.syncTriage ?? current.syncTriage
+    }
+    this.setSettingRaw('icloud_sync_config', JSON.stringify(next))
+    return next
+  }
+
+  /** iCloud 同步合并 AI 非敏感配置，保留本机加密的 API Key */
+  saveAiConfigFromSync(
+    patch: Partial<Pick<AiConfig, 'provider' | 'baseUrl' | 'model' | 'fastModel' | 'autoTriageOnSync' | 'maxEmailsPerSync'>>
+  ): void {
+    const raw = this.readSettingJson<AiConfig>('ai_config', this.defaultAiConfig())
+    const next: AiConfig = {
+      ...raw,
+      provider: patch.provider ?? raw.provider,
+      baseUrl: patch.baseUrl ?? raw.baseUrl,
+      model: patch.model ?? raw.model,
+      fastModel: patch.fastModel ?? raw.fastModel,
+      autoTriageOnSync: patch.autoTriageOnSync ?? raw.autoTriageOnSync,
+      maxEmailsPerSync: patch.maxEmailsPerSync ?? raw.maxEmailsPerSync
+    }
+    this.setSettingRaw('ai_config', JSON.stringify(next))
+  }
+
+  getPreferencesMetaUpdatedAt(): string {
+    return this.getSettingRaw('prefs_sync_updated_at') || ''
+  }
+
+  setPreferencesMetaUpdatedAt(iso: string): void {
+    this.setSettingRaw('prefs_sync_updated_at', iso)
+  }
+
+  private recordDeletedAccountEmail(email: string): void {
+    const key = email.trim().toLowerCase()
+    if (!key) return
+    const list = this.listDeletedAccountEmails().filter((item) => item.email !== key)
+    list.unshift({ email: key, deletedAt: new Date().toISOString() })
+    this.setSettingRaw('deleted_accounts', JSON.stringify(list.slice(0, 100)))
+  }
+
+  listDeletedAccountEmails(): Array<{ email: string; deletedAt: string }> {
+    const raw = this.getSettingRaw('deleted_accounts')
+    if (!raw) return []
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed)
+        ? parsed.filter((item) => item && typeof item.email === 'string' && typeof item.deletedAt === 'string')
+        : []
+    } catch {
+      return []
+    }
+  }
+
+  listAccountMetasForSync(): SyncedAccountMeta[] {
+    const active = this.queryAll("SELECT * FROM accounts WHERE imap_host <> 'imap.demo.local' ORDER BY created_at ASC").map(
+      (row) => ({
+        email: String(row.email).trim().toLowerCase(),
+        name: String(row.name),
+        provider: String(row.provider) as Account['provider'],
+        imapHost: String(row.imap_host),
+        imapPort: Number(row.imap_port),
+        imapSecure: Boolean(row.imap_secure),
+        smtpHost: String(row.smtp_host),
+        smtpPort: Number(row.smtp_port),
+        smtpSecure: Boolean(row.smtp_secure),
+        username: String(row.username),
+        updatedAt: row.updated_at ? String(row.updated_at) : String(row.created_at),
+        deletedAt: null
+      })
+    )
+    const activeEmails = new Set(active.map((item) => item.email))
+    const deleted: SyncedAccountMeta[] = this.listDeletedAccountEmails()
+      .filter((item) => !activeEmails.has(item.email))
+      .map((item) => ({
+        email: item.email,
+        name: item.email,
+        provider: 'custom',
+        imapHost: '',
+        imapPort: 993,
+        imapSecure: true,
+        smtpHost: '',
+        smtpPort: 465,
+        smtpSecure: true,
+        username: item.email,
+        updatedAt: item.deletedAt,
+        deletedAt: item.deletedAt
+      }))
+    return [...active, ...deleted]
+  }
+
+  /** 按远端元数据合并本地账号（绝不修改或清空本地已保存密码） */
+  upsertAccountMetaFromSync(meta: SyncedAccountMeta): boolean {
+    const targetEmail = meta.email.trim().toLowerCase()
+    if (!targetEmail || meta.imapHost === 'imap.demo.local') return false
+    const existing = this.queryOne('SELECT * FROM accounts WHERE LOWER(email) = ?', [targetEmail])
+    if (meta.deletedAt) {
+      if (!existing) return false
+      const localUpdated = String(existing.updated_at || existing.created_at || '')
+      if (meta.updatedAt > localUpdated) {
+        this.deleteAccount(String(existing.id))
+        return true
+      }
+      return false
+    }
+    if (!existing) {
+      if (!meta.imapHost || !meta.smtpHost) return false
+      const id = crypto.randomUUID()
+      const now = new Date().toISOString()
+      this.runSql(
+        `INSERT INTO accounts (
+          id, name, email, provider,
+          imap_host, imap_port, imap_secure,
+          smtp_host, smtp_port, smtp_secure,
+          username, password_enc, created_at, updated_at, sync_status, last_error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'idle', ?)`,
+        [
+          id,
+          meta.name || meta.email,
+          targetEmail,
+          meta.provider,
+          meta.imapHost,
+          meta.imapPort,
+          meta.imapSecure ? 1 : 0,
+          meta.smtpHost,
+          meta.smtpPort,
+          meta.smtpSecure ? 1 : 0,
+          meta.username || targetEmail,
+          now,
+          meta.updatedAt || now,
+          '来自 iCloud 同步，请编辑并补充授权码'
+        ]
+      )
+      return true
+    }
+    const localUpdated = String(existing.updated_at || existing.created_at || '')
+    if (meta.updatedAt <= localUpdated) return false
+    this.runSql(
+      `UPDATE accounts SET
+        name = ?, provider = ?, imap_host = ?, imap_port = ?, imap_secure = ?,
+        smtp_host = ?, smtp_port = ?, smtp_secure = ?, username = ?, updated_at = ?
+      WHERE id = ?`,
+      [
+        meta.name || String(existing.name),
+        meta.provider,
+        meta.imapHost,
+        meta.imapPort,
+        meta.imapSecure ? 1 : 0,
+        meta.smtpHost,
+        meta.smtpPort,
+        meta.smtpSecure ? 1 : 0,
+        meta.username || String(existing.username),
+        meta.updatedAt,
+        String(existing.id)
+      ]
+    )
+    return true
+  }
+
+  listAllRulesForSync(): SyncedRuleRecord[] {
+    return this.queryAll('SELECT * FROM ai_rules ORDER BY created_at DESC').map((row) => ({
+      ...this.mapRule(row),
+      updatedAt: row.updated_at ? String(row.updated_at) : String(row.created_at),
+      deletedAt: row.deleted_at ? String(row.deleted_at) : null
+    }))
+  }
+
+  upsertRuleFromSync(remote: SyncedRuleRecord): boolean {
+    const existing = this.queryOne('SELECT * FROM ai_rules WHERE id = ?', [remote.id])
+    if (!existing) {
+      this.runSql(
+        `INSERT INTO ai_rules (id, name, instruction, action, target_category, enabled, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          remote.id,
+          remote.name,
+          remote.instruction,
+          remote.action,
+          remote.targetCategory || null,
+          remote.enabled ? 1 : 0,
+          remote.createdAt || remote.updatedAt,
+          remote.updatedAt,
+          remote.deletedAt || null
+        ]
+      )
+      return true
+    }
+    const localUpdated = String(existing.updated_at || existing.created_at || '')
+    if (remote.updatedAt <= localUpdated) return false
+    this.runSql(
+      'UPDATE ai_rules SET name = ?, instruction = ?, action = ?, target_category = ?, enabled = ?, updated_at = ?, deleted_at = ? WHERE id = ?',
+      [
+        remote.name,
+        remote.instruction,
+        remote.action,
+        remote.targetCategory || null,
+        remote.enabled ? 1 : 0,
+        remote.updatedAt,
+        remote.deletedAt || null,
+        remote.id
+      ]
+    )
+    return true
+  }
+
+  listTriageRecordsForSync(sinceIso: string): SyncedTriageRecord[] {
+    const rows = this.queryAll(
+      `SELECT message_id, date, ai_category, ai_priority, ai_summary, ai_action_items_json,
+              ai_needs_reply, is_archived, spam_reason, ai_processed_at, triage_updated_at
+       FROM emails
+       WHERE message_id <> ''
+         AND date >= ?
+         AND (ai_processed_at IS NOT NULL OR is_archived = 1 OR spam_reason IS NOT NULL)
+       ORDER BY date DESC
+       LIMIT 3000`,
+      [sinceIso]
+    )
+    const map = new Map<string, SyncedTriageRecord>()
+    for (const row of rows) {
+      const messageId = String(row.message_id)
+      const updatedAt = String(row.triage_updated_at || row.ai_processed_at || '')
+      if (!updatedAt) continue
+      const prev = map.get(messageId)
+      if (prev && prev.updatedAt >= updatedAt) continue
+      let items: string[] = []
+      try {
+        items = JSON.parse(String(row.ai_action_items_json || '[]'))
+      } catch {
+        items = []
+      }
+      map.set(messageId, {
+        messageId,
+        date: String(row.date),
+        aiCategory: row.ai_category ? (String(row.ai_category) as AiCategory) : null,
+        aiPriority: row.ai_priority ? (String(row.ai_priority) as AiPriority) : null,
+        aiSummary: row.ai_summary ? String(row.ai_summary) : null,
+        aiActionItems: Array.isArray(items) ? items.map(String) : [],
+        aiNeedsReply: Boolean(row.ai_needs_reply),
+        isArchived: Boolean(row.is_archived),
+        spamReason: row.spam_reason !== null && row.spam_reason !== undefined ? String(row.spam_reason) : null,
+        updatedAt
+      })
+    }
+    return [...map.values()]
+  }
+
+  applyTriageFromSync(remote: SyncedTriageRecord): boolean {
+    if (!remote.messageId || !remote.updatedAt) return false
+    const rows = this.queryAll(
+      'SELECT id, ai_processed_at, triage_updated_at FROM emails WHERE message_id = ?',
+      [remote.messageId]
+    )
+    let changed = false
+    for (const row of rows) {
+      const localUpdated = String(row.triage_updated_at || row.ai_processed_at || '')
+      if (localUpdated >= remote.updatedAt) continue
+      this.runSql(
+        `UPDATE emails SET
+          ai_category = ?, ai_priority = ?, ai_summary = ?, ai_action_items_json = ?,
+          ai_needs_reply = ?, is_archived = ?, spam_reason = ?,
+          ai_processed_at = COALESCE(ai_processed_at, ?), triage_updated_at = ?
+        WHERE id = ?`,
+        [
+          remote.aiCategory,
+          remote.aiPriority,
+          remote.aiSummary,
+          JSON.stringify(remote.aiActionItems || []),
+          remote.aiNeedsReply ? 1 : 0,
+          remote.isArchived ? 1 : 0,
+          remote.spamReason,
+          remote.updatedAt,
+          remote.updatedAt,
+          String(row.id)
+        ]
+      )
+      changed = true
+    }
+    return changed
+  }
+
+  getEmailTranslation(emailId: string, targetLang: TranslateTargetLang): EmailTranslationResult | null {
+    const row = this.queryOne(
+      'SELECT * FROM email_translations WHERE email_id = ? AND target_lang = ?',
+      [emailId, targetLang]
+    )
+    if (!row) return null
+    return {
+      emailId: String(row.email_id),
+      targetLang: String(row.target_lang) as TranslateTargetLang,
+      detectedSourceLang: row.detected_source_lang ? String(row.detected_source_lang) : undefined,
+      translatedSubject: String(row.translated_subject || ''),
+      translatedBody: String(row.translated_body || ''),
+      truncated: Boolean(row.truncated),
+      translatedAt: String(row.translated_at || '')
+    }
+  }
+
+  saveEmailTranslation(result: EmailTranslationResult): EmailTranslationResult {
+    this.runSql(
+      `INSERT OR REPLACE INTO email_translations (
+        email_id, target_lang, detected_source_lang,
+        translated_subject, translated_body, truncated, translated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        result.emailId,
+        result.targetLang,
+        result.detectedSourceLang || '',
+        result.translatedSubject,
+        result.translatedBody,
+        result.truncated ? 1 : 0,
+        result.translatedAt
+      ]
+    )
+    this.scheduleSave()
+    return result
   }
 }

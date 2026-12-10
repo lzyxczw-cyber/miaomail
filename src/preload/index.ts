@@ -5,18 +5,24 @@ import type {
   ActionLog,
   AiConfig,
   AiRule,
+  AppPreferences,
   Draft,
   EmailListFilter,
   EmailListResult,
   EmailMessage,
+  EmailTranslationResult,
   FolderCounts,
+  ICloudSyncConfig,
+  ICloudSyncResult,
+  ICloudSyncStatus,
   McpActivityLog,
   McpConfig,
   McpStatus,
   ReportState,
   MailReport,
   SendEmailInput,
-  SyncResult
+  SyncResult,
+  TranslateTargetLang
 } from '@shared/types'
 
 export interface PickedAttachment {
@@ -55,7 +61,28 @@ export const mailAgentApi = {
         cb(payload)
       ipcRenderer.on('mail:flagSync', listener)
       return () => ipcRenderer.removeListener('mail:flagSync', listener)
+    },
+    onOpenEmail: (cb: (emailId: string) => void): (() => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, emailId: string) => cb(emailId)
+      ipcRenderer.on('mail:openEmail', listener)
+      return () => ipcRenderer.removeListener('mail:openEmail', listener)
+    },
+    onSynced: (cb: () => void): (() => void) => {
+      const listener = () => cb()
+      ipcRenderer.on('mail:synced', listener)
+      return () => ipcRenderer.removeListener('mail:synced', listener)
     }
+  },
+  prefs: {
+    get: (): Promise<AppPreferences> => ipcRenderer.invoke('prefs:get'),
+    save: (patch: Partial<AppPreferences>): Promise<AppPreferences> => ipcRenderer.invoke('prefs:save', patch)
+  },
+  icloud: {
+    status: (): Promise<ICloudSyncStatus> => ipcRenderer.invoke('icloud:status'),
+    configure: (patch: Partial<ICloudSyncConfig>): Promise<ICloudSyncStatus> =>
+      ipcRenderer.invoke('icloud:configure', patch),
+    syncNow: (): Promise<ICloudSyncResult> => ipcRenderer.invoke('icloud:syncNow'),
+    openFolder: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('icloud:openFolder')
   },
   emails: {
     restoreSpam: (id: string): Promise<EmailMessage | null> => ipcRenderer.invoke('emails:restoreSpam', id),
@@ -133,7 +160,14 @@ export const mailAgentApi = {
     ): Promise<{
       answer: string
       referencedEmails: Array<{ id: string; subject: string; fromName: string; date: string }>
-    }> => ipcRenderer.invoke('ai:chatInbox', question, history)
+    }> => ipcRenderer.invoke('ai:chatInbox', question, history),
+    getTranslation: (emailId: string, targetLang: TranslateTargetLang): Promise<EmailTranslationResult | null> =>
+      ipcRenderer.invoke('ai:getTranslation', emailId, targetLang),
+    translateEmail: (
+      emailId: string,
+      targetLang: TranslateTargetLang,
+      force?: boolean
+    ): Promise<EmailTranslationResult> => ipcRenderer.invoke('ai:translateEmail', emailId, targetLang, force)
   },
   rules: {
     list: (): Promise<AiRule[]> => ipcRenderer.invoke('rules:list'),

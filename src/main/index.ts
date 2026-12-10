@@ -5,11 +5,13 @@ import { DatabaseService } from './services/db'
 import { MailService } from './services/mail'
 import { AiService } from './services/ai'
 import { LocalMcpService } from './services/mcp'
+import { ICloudSyncService } from './services/icloud-sync'
 import { registerIpcHandlers } from './ipc'
 
 let mainWindow: BrowserWindow | null = null
 let dbService: DatabaseService | null = null
 let mcpService: LocalMcpService | null = null
+let icloudSyncService: ICloudSyncService | null = null
 let shuttingDown = false
 
 // 单实例锁：避免两个实例各自持有一份内存数据库并互相覆盖
@@ -246,15 +248,50 @@ if (gotTheLock) {
     dbService = new DatabaseService()
     await dbService.init()
 
+    const updateDockBadge = (): void => {
+      if (process.platform !== 'darwin' || !dbService) return
+      const prefs = dbService.getAppPreferences()
+      const unread = dbService.getFolderCounts().unread
+      const label = prefs.dockBadgeEnabled && unread > 0 ? (unread > 99 ? '99+' : String(unread)) : ''
+      app.dock?.setBadge(label)
+    }
+
+    const openEmailInWindow = (emailId: string): void => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        mainWindow = createWindow()
+        mainWindow.once('ready-to-show', () => {
+          mainWindow?.webContents.send('mail:openEmail', emailId)
+        })
+        return
+      }
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+      mainWindow.webContents.send('mail:openEmail', emailId)
+    }
+
+    let onRemoteSyncApplied: (() => void) | null = null
     const mailService = new MailService(dbService)
     const aiService = new AiService(dbService)
+    icloudSyncService = new ICloudSyncService(dbService, () => {
+      updateDockBadge()
+      onRemoteSyncApplied?.()
+    })
     mcpService = new LocalMcpService(dbService, mailService, (log) => {
+      updateDockBadge()
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('mcp:activity', log)
       }
     })
 
-    registerIpcHandlers(dbService, mailService, aiService, mcpService)
+    const hooks = registerIpcHandlers(dbService, mailService, aiService, mcpService, icloudSyncService, {
+      updateDockBadge,
+      openEmailInWindow
+    })
+    onRemoteSyncApplied = hooks.onRemoteConfigSynced
+
+    icloudSyncService.start()
+    updateDockBadge()
 
     try {
       await mcpService.start()
@@ -293,6 +330,7 @@ if (gotTheLock) {
   app.on('before-quit', () => {
     if (shuttingDown) return
     shuttingDown = true
+    icloudSyncService?.stop()
     try {
       dbService?.flush()
     } catch {

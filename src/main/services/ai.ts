@@ -3,9 +3,16 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { z } from 'zod'
-import type { AiCategory, AiConfig, AiTriageResult, EmailMessage } from '@shared/types'
+import type {
+  AiCategory,
+  AiConfig,
+  AiTriageResult,
+  EmailMessage,
+  EmailTranslationResult,
+  TranslateTargetLang
+} from '@shared/types'
 import type { DatabaseService } from './db'
-import { truncate } from './text'
+import { htmlToText, truncate } from './text'
 
 const ModelEntry = z.object({
   id: z.string().optional(),
@@ -58,6 +65,40 @@ const TriageSchema = z.object({
 
 const AI_TIMEOUT_MS = 90_000
 const AI_RETRIES = 1
+const MAX_TRANSLATE_BODY_CHARS = 12_000
+
+const TRANSLATE_LANG_LABELS: Record<TranslateTargetLang, string> = {
+  'zh-CN': '简体中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
+  'zh-TW': '繁體中文',
+  fr: 'Français',
+  de: 'Deutsch',
+  es: 'Español'
+}
+
+const TranslationSchema = z.object({
+  detectedSourceLang: z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((value) => (typeof value === 'string' ? value.trim().slice(0, 40) : '')),
+  translatedSubject: z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((value) => (typeof value === 'string' ? value.trim() : '')),
+  translatedBody: z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((value) => (typeof value === 'string' ? value.trim() : ''))
+})
+
+function extractReadableBody(email: EmailMessage): string {
+  const plain = email.textBody?.trim()
+  if (plain) return plain
+  if (email.htmlBody?.trim()) {
+    const converted = htmlToText(email.htmlBody).replace(/\n{3,}/g, '\n\n').trim()
+    if (converted) return converted
+  }
+  return (email.snippet || '').trim()
+}
 
 function extractJsonObject(text: string): unknown {
   const cleaned = (text || '').trim()
@@ -481,5 +522,75 @@ export class AiService {
         date: e.date
       }))
     }
+  }
+
+  /** 将邮件主题与正文翻译为指定目标语言并缓存到本地数据库 */
+  async translateEmail(
+    emailId: string,
+    targetLang: TranslateTargetLang = 'zh-CN',
+    options?: { force?: boolean }
+  ): Promise<EmailTranslationResult> {
+    const email = this.db.getEmailById(emailId)
+    if (!email) throw new Error('邮件不存在')
+
+    if (!options?.force) {
+      const cached = this.db.getEmailTranslation(emailId, targetLang)
+      if (cached) return cached
+    }
+
+    const model = this.buildModel(this.db.getAiConfig(true), true)
+    const rawSubject = (email.subject || '').trim()
+    const rawBody = extractReadableBody(email)
+    if (!rawSubject && !rawBody) {
+      throw new Error('该邮件没有可翻译的内容')
+    }
+
+    const truncated = rawBody.length > MAX_TRANSLATE_BODY_CHARS
+    const bodyForTranslate = truncated ? rawBody.slice(0, MAX_TRANSLATE_BODY_CHARS) : rawBody
+    const targetLabel = TRANSLATE_LANG_LABELS[targetLang] || targetLang
+
+    const { text } = await runWithTimeout(
+      (signal) =>
+        generateText({
+          model,
+          system:
+            `你是一个专业的跨语种邮件翻译助手，请将邮件准确、自然地翻译为 ${targetLabel} (${targetLang})。` +
+            INJECTION_GUARD +
+            ' 请保留原文的段落换行、列表结构、人名、URL、验证码、代码、日期和数字格式。如果原文已经主要是目标语言，也请返回清晰自然的译文。严格只输出一个 JSON 对象，不要附加任何解释或 Markdown 代码块。',
+          prompt: `请翻译下面邮件的主题和正文：\n${wrapUntrusted(
+            'email_content',
+            `主题: ${rawSubject || '(无主题)'}\n\n正文:\n${bodyForTranslate || '(无正文)'}`
+          )}\n\n请返回严格符合以下字段的 JSON：\n{\n  "detectedSourceLang": "识别出的原邮件语言（如 英文、日文、简体中文）",\n  "translatedSubject": "翻译后的主题",\n  "translatedBody": "完整翻译后的正文，保留段落换行"\n}`,
+          temperature: 0.2,
+          abortSignal: signal
+        }),
+      'AI 邮件翻译'
+    )
+
+    let detectedSourceLang = ''
+    let translatedSubject = rawSubject
+    let translatedBody = ''
+    try {
+      const parsed = TranslationSchema.parse(extractJsonObject(text))
+      detectedSourceLang = parsed.detectedSourceLang
+      translatedSubject = parsed.translatedSubject || rawSubject
+      translatedBody = parsed.translatedBody
+    } catch {
+      translatedBody = text.trim()
+    }
+
+    if (!translatedBody && !translatedSubject) {
+      throw new Error('AI 未返回有效译文')
+    }
+
+    return this.db.saveEmailTranslation({
+      emailId,
+      targetLang,
+      detectedSourceLang: detectedSourceLang || undefined,
+      translatedSubject,
+      translatedBody,
+      truncated,
+      translatedAt: new Date().toISOString()
+    })
   }
 }

@@ -81,7 +81,7 @@ export default function App() {
   }>({ open: false })
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean
-    tab: 'ai' | 'rules' | 'mcp' | 'report'
+    tab: 'ai' | 'rules' | 'mcp' | 'notify' | 'icloud'
   }>({ open: false, tab: 'ai' })
   const [showChat, setShowChat] = useState(false)
 
@@ -235,6 +235,44 @@ export default function App() {
     })
     return unsub
   }, [notify])
+
+  // 后台定时收信或 iCloud 同步更新后刷新列表
+  useEffect(() => {
+    const unsub = window.mailAgent.mail.onSynced(() => {
+      void refreshData()
+    })
+    return unsub
+  }, [refreshData])
+
+  // 点击系统新邮件通知后直接切换到对应文件夹并打开该邮件
+  useEffect(() => {
+    const unsub = window.mailAgent.mail.onOpenEmail(async (emailId) => {
+      try {
+        const full = await window.mailAgent.emails.get(emailId)
+        if (!full) return
+        setSearch('')
+        setUnreadOnly(false)
+        setSelectedAccountId(undefined)
+        if (full.spamReason) setNav({ type: 'folder', folder: 'spam' })
+        else if (full.isDeleted || full.folder === 'Trash') setNav({ type: 'folder', folder: 'trash' })
+        else if (full.folder === 'Sent') setNav({ type: 'folder', folder: 'sent' })
+        else if (full.isArchived) setNav({ type: 'folder', folder: 'archive' })
+        else setNav({ type: 'folder', folder: 'inbox' })
+
+        selectedEmailIdRef.current = full.id
+        setSelectedEmailId(full.id)
+        setSelectedEmail(full)
+        if (!full.isRead) {
+          const updated = await window.mailAgent.emails.updateFlags(full.id, { isRead: true })
+          if (updated && selectedEmailIdRef.current === full.id) setSelectedEmail(updated)
+        }
+        void refreshData()
+      } catch (err) {
+        notifyError(err)
+      }
+    })
+    return unsub
+  }, [notifyError, refreshData])
 
   // macOS 快捷键
   useEffect(() => {
@@ -485,6 +523,7 @@ export default function App() {
         email={selectedEmail}
         busy={detailBusy}
         showImages={selectedEmail ? Boolean(showImagesFor[selectedEmail.id]) : false}
+        onNotify={notify}
         onToggleImages={() => {
           if (!selectedEmail) return
           const id = selectedEmail.id

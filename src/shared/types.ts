@@ -35,6 +35,7 @@ export interface Account {
   smtpPort: number
   smtpSecure: boolean
   username: string
+  hasPassword?: boolean
   createdAt: string
   lastSyncAt: string | null
   syncStatus: 'idle' | 'syncing' | 'error'
@@ -156,6 +157,7 @@ export interface AiRule {
   targetCategory: AiCategory | null
   enabled: boolean
   createdAt: string
+  updatedAt?: string
 }
 
 export interface McpConfig {
@@ -234,6 +236,39 @@ export interface SyncResult {
   error?: string
 }
 
+export type NewMailNotifyMode = 'all' | 'important' | 'off'
+
+export interface AppPreferences {
+  newMailNotify: NewMailNotifyMode
+  dockBadgeEnabled: boolean
+  autoSyncEnabled: boolean
+  syncIntervalMinutes: number
+  updatedAt?: string
+}
+
+export interface ICloudSyncConfig {
+  enabled: boolean
+  syncPreferences: boolean
+  syncRules: boolean
+  syncAccountsMeta: boolean
+  syncTriage: boolean
+}
+
+export interface ICloudSyncStatus extends ICloudSyncConfig {
+  available: boolean
+  syncDir: string
+  lastSyncAt: string | null
+  lastError: string | null
+  syncing: boolean
+}
+
+export interface ICloudSyncResult {
+  ok: boolean
+  pulled: { rules: number; accounts: number; triage: number; preferences: boolean }
+  pushed: { rules: number; accounts: number; triage: number; preferences: boolean }
+  error?: string
+}
+
 export interface FolderCounts {
   spam: number
   inbox: number
@@ -261,4 +296,16 @@ export interface ReportState {
   time: string
   nextDue: string
   last: MailReport | null
+}
+
+export type TranslateTargetLang = 'zh-CN' | 'en' | 'ja' | 'ko' | 'zh-TW' | 'fr' | 'de' | 'es'
+
+export interface EmailTranslationResult {
+  emailId: string
+  targetLang: TranslateTargetLang
+  detectedSourceLang?: string
+  translatedSubject: string
+  translatedBody: string
+  truncated?: boolean
+  translatedAt: string
 }

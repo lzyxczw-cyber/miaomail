@@ -1,28 +1,40 @@
 import fs from 'fs'
 import path from 'path'
 import { cleanupConnectionFiles, configureAgent, type AgentTarget, type SetupAction } from './services/agent-setup'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
 import type {
   AccountInput,
   AiCategory,
   AiConfig,
   AiRule,
+  AppPreferences,
   EmailListFilter,
+  EmailMessage,
+  ICloudSyncConfig,
   McpConfig,
-  SendEmailInput
+  SendEmailInput,
+  TranslateTargetLang
 } from '@shared/types'
 import type { DatabaseService } from './services/db'
 import type { MailService } from './services/mail'
 import type { AiService } from './services/ai'
 import type { LocalMcpService } from './services/mcp'
+import type { ICloudSyncService } from './services/icloud-sync'
 import { removeStagedAttachments, resolveAttachmentPath, stageOutgoingAttachment } from './services/attachments'
+
+export interface IpcRuntimeHooks {
+  updateDockBadge: () => void
+  openEmailInWindow: (emailId: string) => void
+}
 
 export function registerIpcHandlers(
   db: DatabaseService,
   mail: MailService,
   ai: AiService,
-  mcp: LocalMcpService
-): void {
+  mcp: LocalMcpService,
+  icloudSync: ICloudSyncService,
+  hooks: IpcRuntimeHooks
+): { onRemoteConfigSynced: () => void } {
   const broadcast = (channel: string, payload: unknown): void => {
     for (const window of BrowserWindow.getAllWindows()) {
       window.webContents.send(channel, payload)
@@ -54,20 +66,82 @@ export function registerIpcHandlers(
 
   // ---------- Report ----------
   ipcMain.handle('report:state', () => db.getReportState())
-  ipcMain.handle('report:configure', (_e, enabled: boolean, time: string) => db.configureReport(enabled, time))
+  ipcMain.handle('report:configure', (_e, enabled: boolean, time: string) => {
+    const state = db.configureReport(enabled, time)
+    db.setPreferencesMetaUpdatedAt(new Date().toISOString())
+    icloudSync.schedulePush()
+    return state
+  })
   ipcMain.handle('report:preview', () => db.previewReport())
+
+  // ---------- Preferences & iCloud Sync ----------
+  ipcMain.handle('prefs:get', () => db.getAppPreferences())
+  ipcMain.handle('prefs:save', (_e, patch: Partial<AppPreferences>) => {
+    const saved = db.saveAppPreferences(patch)
+    db.setPreferencesMetaUpdatedAt(saved.updatedAt || new Date().toISOString())
+    hooks.updateDockBadge()
+    resetBackgroundSyncTimer()
+    icloudSync.schedulePush()
+    return saved
+  })
+  ipcMain.handle('icloud:status', () => icloudSync.getStatus())
+  ipcMain.handle('icloud:configure', (_e, patch: Partial<ICloudSyncConfig>) => icloudSync.configure(patch))
+  ipcMain.handle('icloud:syncNow', () => icloudSync.syncNow(true))
+  ipcMain.handle('icloud:openFolder', () => icloudSync.openSyncFolder())
 
   // ---------- Accounts ----------
   ipcMain.handle('accounts:list', () => db.listAccounts())
-  ipcMain.handle('accounts:save', (_e, input: AccountInput) => db.saveAccount(input))
+  ipcMain.handle('accounts:save', (_e, input: AccountInput) => {
+    const saved = db.saveAccount(input)
+    icloudSync.schedulePush()
+    return saved
+  })
   ipcMain.handle('accounts:delete', (_e, id: string) => {
     db.deleteAccount(id)
+    hooks.updateDockBadge()
+    icloudSync.schedulePush()
     return { ok: true }
   })
   ipcMain.handle('accounts:test', (_e, input: AccountInput) => mail.testConnection(input))
-  ipcMain.handle('accounts:seedDemo', () => db.seedDemoData())
+  ipcMain.handle('accounts:seedDemo', () => {
+    const res = db.seedDemoData()
+    hooks.updateDockBadge()
+    return res
+  })
 
-  // ---------- Sync ----------
+  // ---------- Sync & Notifications ----------
+  const isAiConfigured = (cfg: AiConfig): boolean => {
+    const localModel =
+      cfg.provider === 'openai-compatible' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(cfg.baseUrl || '')
+    return Boolean(cfg.hasApiKey || localModel)
+  }
+
+  const notifyNewEmails = (emails: EmailMessage[]): void => {
+    if (!Notification.isSupported() || emails.length === 0) return
+    const unread = emails.filter((e) => e.folder === 'INBOX' && !e.isRead && !e.isDeleted && !e.spamReason)
+    if (unread.length === 0) return
+
+    const target = unread[0]
+    const notif =
+      unread.length === 1
+        ? new Notification({
+            title: target.fromName || target.fromAddress || '新邮件',
+            body: target.aiSummary ? `${target.subject} — ${target.aiSummary}` : target.subject
+          })
+        : new Notification({
+            title: `收到 ${unread.length} 封新邮件`,
+            body: unread
+              .slice(0, 2)
+              .map((item) => `${item.fromName || item.fromAddress || '未知'}: ${item.subject}`)
+              .join('\n')
+          })
+    notif.on('click', () => {
+      hooks.openEmailInWindow(target.id)
+    })
+    notif.show()
+  }
+
   let lastBatch = Promise.resolve()
   function triage(accountId?: string, limit?: number) {
     const progressBroadcast = (failed: number) => broadcast('ai:progress', failed)
@@ -78,6 +152,8 @@ export function registerIpcHandlers(
         progressBroadcast(0)
       })
       if (failed) progressBroadcast(failed)
+      hooks.updateDockBadge()
+      if (count > 0) icloudSync.schedulePush()
       return { count, failed }
     })
     lastBatch = batch.then(
@@ -93,12 +169,39 @@ export function registerIpcHandlers(
     if (active) return active
     const task = mail
       .syncAccount(accountId)
-      .then(({ fetched, folders }) => {
+      .then(({ fetched, newEmails, folders, isInitialInboxSync }) => {
+        hooks.updateDockBadge()
+        if (fetched > 0) broadcast('mail:synced', { accountId, fetched })
+
+        const prefs = db.getAppPreferences()
+        const newInboxUnread = isInitialInboxSync
+          ? []
+          : newEmails.filter((item) => item.folder === 'INBOX' && !item.isRead && !item.spamReason)
+
+        if (prefs.newMailNotify === 'all' && newInboxUnread.length > 0) {
+          notifyNewEmails(newInboxUnread)
+        }
+
         const cfg = db.getAiConfig(false)
-        if (cfg.autoTriageOnSync) {
-          void triage(accountId, cfg.maxEmailsPerSync).catch((err) =>
-            console.warn('[ai] 分拣失败', err instanceof Error ? err.message : err)
-          )
+        if (cfg.autoTriageOnSync && isAiConfigured(cfg)) {
+          const watchedIds = newInboxUnread.map((item) => item.id)
+          void triage(accountId, cfg.maxEmailsPerSync)
+            .then(() => {
+              if (db.getAppPreferences().newMailNotify === 'important' && watchedIds.length > 0) {
+                const importantOnes = watchedIds
+                  .map((id) => db.getEmailById(id))
+                  .filter(
+                    (item): item is EmailMessage =>
+                      Boolean(item) &&
+                      !item!.isRead &&
+                      !item!.isDeleted &&
+                      !item!.spamReason &&
+                      (item!.aiCategory === 'important' || item!.aiPriority === 'high')
+                  )
+                if (importantOnes.length > 0) notifyNewEmails(importantOnes)
+              }
+            })
+            .catch((err) => console.warn('[ai] 分拣失败', err instanceof Error ? err.message : err))
         }
         return { accountId, fetched, triaged: 0, folders }
       })
@@ -107,22 +210,19 @@ export function registerIpcHandlers(
     return task
   }
 
+  // 后台定时收信与 AI 开关解耦：只要开启 autoSyncEnabled 且账号已授权，即使没配 AI 也会定时收信与提醒
   let polling = false
-  async function syncForTriage() {
+  async function syncInBackground() {
     if (polling) return
-    const cfg = db.getAiConfig(false)
-    if (!cfg.autoTriageOnSync) return
-    const localModel =
-      cfg.provider === 'openai-compatible' &&
-      /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(cfg.baseUrl || '')
-    if (!cfg.hasApiKey && !localModel) return
+    const prefs = db.getAppPreferences()
+    if (!prefs.autoSyncEnabled) return
     polling = true
     try {
       for (const account of db.listAccounts()) {
-        if (account.imapHost === 'imap.demo.local') continue
+        if (!db.getAppPreferences().autoSyncEnabled) break
+        if (account.imapHost === 'imap.demo.local' || !account.hasPassword) continue
         try {
           await sync(account.id)
-          broadcast('ai:progress', 0)
         } catch (err) {
           console.warn('[mail] 后台同步失败', err instanceof Error ? err.message : String(err))
         }
@@ -133,10 +233,27 @@ export function registerIpcHandlers(
     }
   }
 
-  const pollTimer = setInterval(() => {
-    void syncForTriage().catch((err) => console.warn('[mail] 后台分类失败', err))
-  }, 5 * 60_000)
-  app.once('before-quit', () => clearInterval(pollTimer))
+  let pollTimer: NodeJS.Timeout | null = null
+  const resetBackgroundSyncTimer = (): void => {
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    const prefs = db.getAppPreferences()
+    if (!prefs.autoSyncEnabled) return
+    const intervalMs = Math.min(60, Math.max(1, prefs.syncIntervalMinutes)) * 60_000
+    pollTimer = setInterval(() => {
+      void syncInBackground().catch((err) => console.warn('[mail] 后台同步失败', err))
+    }, intervalMs)
+  }
+  resetBackgroundSyncTimer()
+  const initialSyncTimer = setTimeout(() => {
+    void syncInBackground().catch(() => {})
+  }, 15_000)
+  app.once('before-quit', () => {
+    clearTimeout(initialSyncTimer)
+    if (pollTimer) clearInterval(pollTimer)
+  })
 
   // 写回服务器失败的已读/星标标记定时重试，避免偶发网络问题导致状态永久不一致
   const flagRetryTimer = setInterval(() => {
@@ -170,9 +287,16 @@ export function registerIpcHandlers(
   // ---------- Emails ----------
   ipcMain.handle('emails:restoreSpam', (_e, id: string) => {
     db.restoreSpam(id)
+    hooks.updateDockBadge()
+    icloudSync.schedulePush()
     return db.getEmailById(id)
   })
-  ipcMain.handle('emails:markSpam', (_e, id: string, reason: string) => db.markSpam(id, reason))
+  ipcMain.handle('emails:markSpam', (_e, id: string, reason: string) => {
+    const updated = db.markSpam(id, reason)
+    hooks.updateDockBadge()
+    icloudSync.schedulePush()
+    return updated
+  })
   ipcMain.handle('emails:list', (_e, filter?: EmailListFilter) => db.listEmails(filter))
   ipcMain.handle('emails:get', (_e, id: string) => db.getEmailById(id))
   ipcMain.handle('emails:counts', (_e, accountId?: string) => db.getFolderCounts(accountId))
@@ -184,13 +308,20 @@ export function registerIpcHandlers(
       patch: Partial<{ isRead: boolean; isStarred: boolean; isArchived: boolean; isDeleted: boolean; aiCategory: AiCategory | null }>
     ) => {
       const updated = db.updateEmailFlags(id, patch, 'user')
-      if (updated) scheduleFlagPush(updated.accountId)
+      if (updated) {
+        scheduleFlagPush(updated.accountId)
+        hooks.updateDockBadge()
+        if (patch.isArchived !== undefined || patch.aiCategory !== undefined) {
+          icloudSync.schedulePush()
+        }
+      }
       return updated
     }
   )
   ipcMain.handle('emails:trash', (_e, id: string) => {
     const before = db.getEmailById(id)
     const updated = db.trashEmail(id, 'user')
+    hooks.updateDockBadge()
     if (before && before.uid > 0 && before.folder !== 'Trash') {
       void mail
         .moveEmailToTrash(before.accountId, before.folder, before.uid)
@@ -201,6 +332,7 @@ export function registerIpcHandlers(
   ipcMain.handle('emails:restore', (_e, id: string) => {
     const before = db.getEmailById(id)
     const updated = db.restoreEmail(id, 'user')
+    hooks.updateDockBadge()
     if (before && before.uid > 0 && before.folder === 'Trash') {
       void mail
         .moveEmailToInbox(before.accountId, before.uid)
@@ -210,6 +342,7 @@ export function registerIpcHandlers(
   })
   ipcMain.handle('emails:deleteForever', (_e, id: string) => {
     db.deleteEmailPermanently(id)
+    hooks.updateDockBadge()
     return { ok: true }
   })
   ipcMain.handle('emails:send', (_e, input: SendEmailInput) => mail.sendEmail(input, 'user'))
@@ -290,9 +423,19 @@ export function registerIpcHandlers(
   // ---------- AI ----------
   ipcMain.handle('ai:listModels', (_e, input: Pick<AiConfig, 'provider' | 'baseUrl' | 'apiKey'>) => ai.listModels(input))
   ipcMain.handle('ai:getConfig', () => db.getAiConfig(false))
-  ipcMain.handle('ai:saveConfig', (_e, input: Partial<AiConfig>) => db.saveAiConfig(input))
+  ipcMain.handle('ai:saveConfig', (_e, input: Partial<AiConfig>) => {
+    const saved = db.saveAiConfig(input)
+    db.setPreferencesMetaUpdatedAt(new Date().toISOString())
+    icloudSync.schedulePush()
+    return saved
+  })
   ipcMain.handle('ai:testConnection', (_e, override?: Partial<AiConfig>) => ai.testConnection(override))
-  ipcMain.handle('ai:triageEmail', (_e, emailId: string) => ai.triageEmail(emailId))
+  ipcMain.handle('ai:triageEmail', async (_e, emailId: string) => {
+    const updated = await ai.triageEmail(emailId)
+    hooks.updateDockBadge()
+    icloudSync.schedulePush()
+    return updated
+  })
   ipcMain.handle('ai:triageBatch', (_e, accountId?: string, limit?: number) => triage(accountId, limit))
   ipcMain.handle(
     'ai:draftReply',
@@ -303,6 +446,14 @@ export function registerIpcHandlers(
     'ai:chatInbox',
     (_e, question: string, history: Array<{ role: 'user' | 'assistant'; content: string }>) =>
       ai.chatWithInbox(question, history)
+  )
+  ipcMain.handle('ai:getTranslation', (_e, emailId: string, targetLang: TranslateTargetLang) =>
+    db.getEmailTranslation(emailId, targetLang)
+  )
+  ipcMain.handle(
+    'ai:translateEmail',
+    (_e, emailId: string, targetLang: TranslateTargetLang, force?: boolean) =>
+      ai.translateEmail(emailId, targetLang, { force: Boolean(force) })
   )
 
   // ---------- AI Rules ----------
@@ -319,10 +470,15 @@ export function registerIpcHandlers(
         targetCategory?: AiRule['targetCategory']
         enabled?: boolean
       }
-    ) => db.saveRule(input)
+    ) => {
+      const saved = db.saveRule(input)
+      icloudSync.schedulePush()
+      return saved
+    }
   )
   ipcMain.handle('rules:delete', (_e, id: string) => {
     db.deleteRule(id)
+    icloudSync.schedulePush()
     return { ok: true }
   })
 
@@ -353,4 +509,11 @@ export function registerIpcHandlers(
     db.flush()
     return { ok: true, saveError: db.getLastSaveError() }
   })
+
+  return {
+    onRemoteConfigSynced: () => {
+      resetBackgroundSyncTimer()
+      broadcast('mail:synced', { source: 'icloud' })
+    }
+  }
 }
