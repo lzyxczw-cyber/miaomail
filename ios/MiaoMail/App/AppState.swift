@@ -3,6 +3,22 @@ import BackgroundTasks
 import SwiftUI
 import UserNotifications
 
+enum AppTab: Hashable {
+    case today
+    case inbox
+    case assistant
+    case mailboxes
+}
+
+struct ActionItemEntry: Identifiable, Hashable {
+    var id: String
+    var emailId: String
+    var sender: String
+    var subject: String
+    var text: String
+    var isCompleted: Bool
+}
+
 enum SidebarDestination: Hashable {
     case folder(MailFolderFilter)
     case account(String)
@@ -24,6 +40,13 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     @Published var aiConfig: AiConfig = .default
     @Published var preferences: AppPreferences = .default
     @Published var icloudConfig: ICloudSyncConfig = .default
+
+    @Published var selectedTab: AppTab = .today
+    @Published var completedActionKeys: Set<String> = []
+    @Published var chatTurns: [ChatTurn] = []
+    @Published var pendingAssistantPrompt: String? = nil
+    @Published var quickReplyEmail: EmailMessage? = nil
+    @Published var deepLinkEmailId: String? = nil
 
     @Published var preferredCompactColumn: NavigationSplitViewColumn = .sidebar
     @Published var sidebarSelection: SidebarDestination? = nil
@@ -56,6 +79,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         var replyAll: Bool = false
         var forwardOf: EmailMessage?
         var autoAi: Bool = false
+        var initialBody: String? = nil
     }
 
     private var translationCache: [String: EmailTranslationResult] = [:]
@@ -74,6 +98,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         preferences = store.loadPreferences()
         icloudConfig = store.loadICloudConfig()
         translationCache = store.loadTranslations()
+        completedActionKeys = store.loadCompletedActionKeys()
 
         // Ensure keychain presence matches account.hasPassword and auto-repair truncated usernames from Build <= 2
         var repairedAccount = false
@@ -104,11 +129,25 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     // MARK: - Filtered Views & Counts
 
     var visibleEmails: [EmailMessage] {
+        filteredEmails(
+            folder: selectedFolder,
+            accountId: selectedAccountId,
+            unreadOnly: unreadOnly,
+            searchText: searchText
+        )
+    }
+
+    func filteredEmails(
+        folder: MailFolderFilter,
+        accountId: String?,
+        unreadOnly: Bool,
+        searchText: String
+    ) -> [EmailMessage] {
         let base = emails.filter { email in
-            if let accId = selectedAccountId, email.accountId != accId { return false }
+            if let accId = accountId, email.accountId != accId { return false }
             if unreadOnly && email.isRead { return false }
 
-            switch selectedFolder {
+            switch folder {
             case .inbox:
                 return !email.isDeleted && !email.isArchived && !email.isSpam && email.folder == "INBOX"
             case .unread:
@@ -144,6 +183,82 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             }
         }
         return filtered.sorted { $0.parsedDate > $1.parsedDate }
+    }
+
+    var activeInboxEmails: [EmailMessage] {
+        emails
+            .filter { !$0.isDeleted && !$0.isArchived && !$0.isSpam && $0.folder == "INBOX" }
+            .sorted { $0.parsedDate > $1.parsedDate }
+    }
+
+    var todayNeedsReplyEmails: [EmailMessage] {
+        activeInboxEmails.filter { $0.aiNeedsReply }
+    }
+
+    var todayHighPriorityEmails: [EmailMessage] {
+        activeInboxEmails.filter { $0.aiPriority == .high }
+    }
+
+    var quietArchivedEmails: [EmailMessage] {
+        emails
+            .filter { !$0.isDeleted && !$0.isSpam && ($0.isArchived || $0.aiCategory == .newsletter || $0.aiCategory == .notification) }
+            .sorted { $0.parsedDate > $1.parsedDate }
+    }
+
+    var untriagedInboxCount: Int {
+        activeInboxEmails.filter { $0.aiSummary == nil || $0.aiSummary?.isEmpty == true }.count
+    }
+
+    static func actionItemKey(emailId: String, item: String) -> String {
+        "\(emailId)::\(item)"
+    }
+
+    var allActionItems: [ActionItemEntry] {
+        var entries: [ActionItemEntry] = []
+        for mail in activeInboxEmails where !mail.aiActionItems.isEmpty {
+            for item in mail.aiActionItems {
+                let cleaned = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else { continue }
+                let key = Self.actionItemKey(emailId: mail.id, item: cleaned)
+                entries.append(
+                    ActionItemEntry(
+                        id: key,
+                        emailId: mail.id,
+                        sender: mail.senderDisplay,
+                        subject: mail.subject,
+                        text: cleaned,
+                        isCompleted: completedActionKeys.contains(key)
+                    )
+                )
+            }
+        }
+        return entries.sorted { lhs, rhs in
+            if lhs.isCompleted != rhs.isCompleted { return !lhs.isCompleted }
+            return false
+        }
+    }
+
+    func toggleActionItem(key: String) {
+        if completedActionKeys.contains(key) {
+            completedActionKeys.remove(key)
+        } else {
+            completedActionKeys.insert(key)
+        }
+        store.saveCompletedActionKeys(completedActionKeys)
+    }
+
+    func askAssistant(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            pendingAssistantPrompt = trimmed
+        }
+        selectedTab = .assistant
+    }
+
+    func openInboxWithFilter(_ filter: MailFolderFilter) {
+        selectedAccountId = nil
+        selectedFolder = filter
+        selectedTab = .inbox
     }
 
     var selectedEmail: EmailMessage? {
@@ -248,6 +363,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             selectedFolder = .inbox
         }
         selectedEmailId = email.id
+        deepLinkEmailId = email.id
+        selectedTab = .inbox
         sidebarSelection = .folder(selectedFolder)
         preferredCompactColumn = .detail
         markEmailReadIfNeeded(email)

@@ -190,7 +190,7 @@ enum SMTPClient {
                 }
                 return trimmed
             }
-            .filter { $0.contains("@") && !$0.contains("\\n") && !$0.contains("\\r") }
+            .filter { $0.contains("@") && !$0.contains("\n") && !$0.contains("\r") }
     }
 
     /// RFC 2047 encoded word for non-ASCII header values.

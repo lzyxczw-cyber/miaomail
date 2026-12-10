@@ -119,10 +119,15 @@ struct ComposeView: View {
             }
             subject = reply.subject.lowercased().hasPrefix("re:") ? reply.subject : "Re: \(reply.subject)"
             let quoted = "\n\n---\n在 \(DateFormatting.fullDisplay(reply.date))，\(reply.senderDisplay) 写道：\n\(reply.textBody)"
-            mailBody = quoted
-            showAiBar = context.autoAi
-            if context.autoAi {
-                Task { await generateReplyDraft() }
+            if let initial = context.initialBody, !initial.isEmpty {
+                mailBody = initial + quoted
+                showAiBar = true
+            } else {
+                mailBody = quoted
+                showAiBar = context.autoAi
+                if context.autoAi {
+                    Task { await generateReplyDraft() }
+                }
             }
         } else if let fwd = context.forwardOf {
             selectedAccountId = fwd.accountId

@@ -3,10 +3,12 @@ import UIKit
 
 struct EmailDetailView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let email: EmailMessage
 
     @State private var allowRemoteImages = false
     @State private var htmlHeight: CGFloat = 280
+    @State private var insightsExpanded = true
 
     @AppStorage("miaomail:translateLang") private var targetLangRaw: String = TranslateTargetLang.zhCN.rawValue
     @State private var translation: EmailTranslationResult? = nil
@@ -25,6 +27,40 @@ struct EmailDetailView: View {
 
     private var hasRemoteImages: Bool {
         email.htmlBody.range(of: "https?:", options: .regularExpression) != nil
+    }
+
+    private var looksForeignForZhCN: Bool {
+        guard targetLang == .zhCN, translation == nil, !translating else { return false }
+        let bodySample: String
+        if !email.textBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            bodySample = email.textBody
+        } else if !email.htmlBody.isEmpty {
+            bodySample = MIMEParser.htmlToPlainText(email.htmlBody)
+        } else {
+            bodySample = email.snippet
+        }
+        let sample = String((email.subject + " " + bodySample).prefix(600))
+        var latinOrKanaOrHangul = 0
+        var cjkHan = 0
+        var totalLetters = 0
+
+        for scalar in sample.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+                cjkHan += 1
+                totalLetters += 1
+            } else if (0x0041...0x005A).contains(v) || (0x0061...0x007A).contains(v)
+                || (0x00C0...0x024F).contains(v)
+                || (0x3040...0x30FF).contains(v)
+                || (0xAC00...0xD7AF).contains(v) {
+                latinOrKanaOrHangul += 1
+                totalLetters += 1
+            }
+        }
+        guard totalLetters >= 20 else { return false }
+        let foreignRatio = Double(latinOrKanaOrHangul) / Double(totalLetters)
+        let hanRatio = Double(cjkHan) / Double(totalLetters)
+        return foreignRatio > 0.40 && hanRatio < 0.15
     }
 
     var body: some View {
@@ -93,49 +129,79 @@ struct EmailDetailView: View {
 
                 Divider()
 
-                // AI Summary Card
+                // Collapsible AI Insights Card
                 if let summary = email.aiSummary, !summary.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Label("AI 智能摘要", systemImage: "sparkles")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                            Spacer()
-                            if let prio = email.aiPriority {
-                                Text(prio.label)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(prio.color)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(prio.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                        Button {
+                            if reduceMotion {
+                                insightsExpanded.toggle()
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    insightsExpanded.toggle()
+                                }
                             }
-                            if email.aiNeedsReply {
-                                Text("建议回复")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                            }
-                        }
-
-                        Text(summary)
-                            .font(.subheadline)
-                            .textSelection(.enabled)
-
-                        if !email.aiActionItems.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("提取待办：")
-                                    .font(.caption.weight(.medium))
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("AI 智能摘要", systemImage: "sparkles")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                Spacer()
+                                if let prio = email.aiPriority {
+                                    Text(prio.label)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(prio.color)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(prio.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                                }
+                                if email.aiNeedsReply {
+                                    Text("建议回复")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.orange)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                                }
+                                Image(systemName: insightsExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
-                                ForEach(email.aiActionItems, id: \.self) { item in
-                                    HStack(alignment: .top, spacing: 6) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.green)
-                                            .padding(.top, 2)
-                                        Text(item)
-                                            .font(.footnote)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if insightsExpanded {
+                            Text(summary)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+
+                            if !email.aiActionItems.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("提取待办：")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    ForEach(email.aiActionItems, id: \.self) { item in
+                                        let key = AppState.actionItemKey(emailId: email.id, item: item)
+                                        let done = appState.completedActionKeys.contains(key)
+                                        Button {
+                                            appState.toggleActionItem(key: key)
+                                        } label: {
+                                            HStack(alignment: .top, spacing: 8) {
+                                                Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(done ? Color.green : Color.secondary)
+                                                    .padding(.top, 1)
+                                                Text(item)
+                                                    .font(.footnote)
+                                                    .strikethrough(done)
+                                                    .foregroundStyle(done ? .secondary : .primary)
+                                                    .multilineTextAlignment(.leading)
+                                                Spacer()
+                                            }
+                                            .frame(minHeight: 28)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                             }
@@ -143,6 +209,23 @@ struct EmailDetailView: View {
                     }
                     .padding(14)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                // Auto-detected foreign language banner
+                if looksForeignForZhCN && !email.isSpam {
+                    HStack(spacing: 10) {
+                        Image(systemName: "character.bubble.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text("检测到外语邮件")
+                            .font(.footnote.weight(.medium))
+                        Spacer()
+                        Button("一键翻译成简体中文") {
+                            Task { await runTranslation(lang: .zhCN, force: false) }
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                    .padding(12)
+                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 // Translation Card
@@ -315,11 +398,11 @@ struct EmailDetailView: View {
             .frame(maxWidth: 680, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding()
-            // The bottom toolbar floats above the content on iPhone, so reserve room or
-            // it covers the last line of the message.
-            .padding(.bottom, 56)
+            // Keep the bottom of the email readable above the floating AI action capsule.
+            .padding(.bottom, 76)
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .onChange(of: email.id) { _, newId in
             allowRemoteImages = false
             htmlHeight = 280
@@ -333,41 +416,28 @@ struct EmailDetailView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    if translating { return }
-                    if translation != nil && viewMode != .original {
-                        viewMode = .original
-                    } else if translation != nil && viewMode == .original {
-                        viewMode = .translated
-                    } else {
-                        Task { await runTranslation(lang: targetLang, force: false) }
-                    }
+                    appState.updateEmailFlags(email, isStarred: !email.isStarred)
                 } label: {
-                    if translating {
-                        ProgressView()
-                    } else {
-                        Image(systemName: viewMode != .original && translation != nil ? "character.bubble.fill" : "character.bubble")
-                    }
+                    Image(systemName: email.isStarred ? "star.fill" : "star")
+                        .foregroundStyle(email.isStarred ? .orange : .primary)
                 }
-                .accessibilityLabel("AI 翻译")
+                .accessibilityLabel(email.isStarred ? "取消星标" : "加星标")
 
                 Button {
-                    Task { await appState.triageEmail(email) }
+                    appState.updateEmailFlags(email, isArchived: !email.isArchived)
                 } label: {
-                    if appState.detailBusy {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "sparkles")
-                    }
+                    Image(systemName: email.isArchived ? "archivebox.fill" : "archivebox")
                 }
-                .disabled(appState.detailBusy)
-                .accessibilityLabel("AI 分析总结")
+                .accessibilityLabel(email.isArchived ? "移回收件箱" : "归档")
+
+                Button {
+                    appState.updateEmailFlags(email, isDeleted: !email.isDeleted)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .accessibilityLabel(email.isDeleted ? "从回收站恢复" : "移到回收站")
 
                 Menu {
-                    Button {
-                        appState.composeContext = .init(replyTo: email, replyAll: false, autoAi: false)
-                    } label: {
-                        Label("回复", systemImage: "arrowshape.turn.up.left")
-                    }
                     Button {
                         appState.composeContext = .init(replyTo: email, replyAll: true, autoAi: false)
                     } label: {
@@ -379,73 +449,88 @@ struct EmailDetailView: View {
                         Label("转发", systemImage: "arrowshape.turn.up.right")
                     }
                     Button {
-                        appState.composeContext = .init(replyTo: email, replyAll: false, autoAi: true)
-                    } label: {
-                        Label("AI 帮写回复", systemImage: "wand.and.stars")
-                    }
-
-                    Divider()
-
-                    Button {
-                        appState.updateEmailFlags(email, isStarred: !email.isStarred)
-                    } label: {
-                        Label(email.isStarred ? "取消星标" : "加星标", systemImage: email.isStarred ? "star.slash" : "star")
-                    }
-                    Button {
                         appState.updateEmailFlags(email, isRead: !email.isRead)
                     } label: {
                         Label(email.isRead ? "标为未读" : "标为已读", systemImage: email.isRead ? "envelope.badge" : "envelope.open")
                     }
                     Button {
-                        appState.updateEmailFlags(email, isArchived: !email.isArchived)
+                        Task { await appState.triageEmail(email) }
                     } label: {
-                        Label(email.isArchived ? "移回收件箱" : "归档", systemImage: "archivebox")
+                        Label("重新 AI 分拣", systemImage: "sparkles")
                     }
-                    Button(role: .destructive) {
-                        appState.updateEmailFlags(email, isDeleted: !email.isDeleted)
-                    } label: {
-                        Label(email.isDeleted ? "从回收站恢复" : "移到回收站", systemImage: "trash")
-                    }
+                    .disabled(appState.detailBusy)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-            }
-
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button {
-                    appState.composeContext = .init(replyTo: email, replyAll: false, autoAi: false)
-                } label: {
-                    Label("回复", systemImage: "arrowshape.turn.up.left")
-                }
-
-                Spacer()
-
-                Button {
-                    appState.composeContext = .init(replyTo: email, replyAll: false, autoAi: true)
-                } label: {
-                    Label("AI 帮写", systemImage: "wand.and.stars")
-                }
-
-                Spacer()
-
-                Button {
-                    appState.updateEmailFlags(email, isStarred: !email.isStarred)
-                } label: {
-                    Image(systemName: email.isStarred ? "star.fill" : "star")
-                        .foregroundStyle(email.isStarred ? .orange : .primary)
-                }
-                .accessibilityLabel(email.isStarred ? "取消星标" : "加星标")
-
-                Spacer()
-
-                Button {
-                    appState.updateEmailFlags(email, isDeleted: !email.isDeleted)
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .accessibilityLabel(email.isDeleted ? "从回收站恢复" : "移到回收站")
+                .accessibilityLabel("更多操作")
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            floatingAiActionBar
+        }
+    }
+
+    private var floatingAiActionBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                appState.quickReplyEmail = email
+            } label: {
+                Label("AI 帮写", systemImage: "wand.and.stars")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 40)
+                    .background(Color.accentColor, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                if translating { return }
+                if translation != nil && viewMode != .original {
+                    viewMode = .original
+                } else if translation != nil && viewMode == .original {
+                    viewMode = .translated
+                } else {
+                    Task { await runTranslation(lang: targetLang, force: false) }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    if translating {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: viewMode != .original && translation != nil ? "character.bubble.fill" : "character.bubble")
+                    }
+                    Text(viewMode != .original && translation != nil ? "收起译文" : "翻译")
+                        .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("AI 翻译")
+
+            Button {
+                appState.composeContext = .init(replyTo: email, replyAll: false, autoAi: false)
+            } label: {
+                Label("回复", systemImage: "arrowshape.turn.up.left")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 40)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     private func runTranslation(lang: TranslateTargetLang, force: Bool) async {

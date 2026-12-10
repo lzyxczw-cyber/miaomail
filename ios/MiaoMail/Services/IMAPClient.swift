@@ -617,7 +617,14 @@ enum IMAPClient {
             password: password
         )
         await conn.sendIMAPId()
-        _ = try await conn.selectMailbox(email.folder)
+        let sourcePath: String
+        if email.folder == "INBOX" {
+            sourcePath = "INBOX"
+        } else {
+            let boxes = try await conn.listMailboxes()
+            sourcePath = boxes.first(where: { $0.appFolder == email.folder })?.path ?? email.folder
+        }
+        _ = try await conn.selectMailbox(sourcePath)
 
         var add: [String] = []
         var remove: [String] = []
@@ -646,7 +653,8 @@ enum IMAPClient {
         guard let destination = boxes.first(where: { $0.appFolder == target })?.path else {
             return false
         }
-        try await conn.selectMailbox(email.folder)
+        let sourcePath = boxes.first(where: { $0.appFolder == email.folder })?.path ?? email.folder
+        _ = try await conn.selectMailbox(sourcePath)
         try await conn.move(uid: email.uid, to: destination)
         return true
     }

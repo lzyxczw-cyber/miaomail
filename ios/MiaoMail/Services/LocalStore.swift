@@ -96,6 +96,15 @@ final class LocalStore {
         save(map, to: "translations.json")
     }
 
+    func loadCompletedActionKeys() -> Set<String> {
+        let items: [String] = load("completed-actions.json", defaultValue: [])
+        return Set(items)
+    }
+
+    func saveCompletedActionKeys(_ keys: Set<String>) {
+        save(Array(keys).sorted(), to: "completed-actions.json")
+    }
+
     static func translationKey(emailId: String, targetLang: TranslateTargetLang) -> String {
         "\(emailId)|\(targetLang.rawValue)"
     }
