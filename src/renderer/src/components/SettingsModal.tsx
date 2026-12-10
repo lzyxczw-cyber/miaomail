@@ -15,9 +15,14 @@ import {
   Check,
   RefreshCw,
   Trash2,
-  Plus
+  Plus,
+  ChevronDown,
+  ChevronRight,
+  Plug
 } from 'lucide-react'
 import type {
+  AgentIntegrationInfo,
+  AgentTarget,
   AiCategory,
   AiConfig,
   AiRule,
@@ -73,9 +78,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [mcpPort, setMcpPort] = useState(3847)
   const [mcpError, setMcpError] = useState<string | null>(null)
   const [busyMcp, setBusyMcp] = useState(false)
-  const [agent, setAgent] = useState<'codex' | 'cursor' | 'claude'>('codex')
-  const [settingUp, setSettingUp] = useState(false)
-  const [setupMessage, setSetupMessage] = useState('')
+  const [agentList, setAgentList] = useState<AgentIntegrationInfo[]>([])
+  const [busyAgent, setBusyAgent] = useState<AgentTarget | 'sync-all' | null>(null)
+  const [agentFeedback, setAgentFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [mcpTestBusy, setMcpTestBusy] = useState(false)
+  const [mcpTestFeedback, setMcpTestFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [showManualMcp, setShowManualMcp] = useState(false)
   const [mcpLogs, setMcpLogs] = useState<McpActivityLog[]>([])
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
@@ -101,6 +109,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setMcpLogs(s.recentLogs)
       })
       .catch(notifyError)
+    window.mailAgent.mcp
+      .listAgents()
+      .then((list) => setAgentList(list))
+      .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -202,20 +214,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }
 
-  const setupAgent = async (action: 'install' | 'share' | 'copy') => {
-    setSettingUp(true)
-    setSetupMessage('')
+  const refreshAgents = async () => {
     try {
-      await window.mailAgent.mcp.configureAgent(agent, action)
-      setSetupMessage(
-        { install: '已配置，请重新加载目标客户端。', share: '请选择接收配置指令的应用。', copy: '已复制，可粘贴到本机 Agent 的对话中。' }[
-          action
-        ]
-      )
+      setAgentList(await window.mailAgent.mcp.listAgents())
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleInstallAgent = async (target: AgentTarget) => {
+    setBusyAgent(target)
+    setAgentFeedback(null)
+    try {
+      const res = await window.mailAgent.mcp.installAgent(target)
+      setAgentFeedback({ ok: res.ok, msg: res.message })
+      await refreshAgents()
     } catch (err) {
-      setSetupMessage(err instanceof Error ? err.message : String(err))
+      setAgentFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
     } finally {
-      setSettingUp(false)
+      setBusyAgent(null)
+    }
+  }
+
+  const handleUninstallAgent = async (target: AgentTarget) => {
+    setBusyAgent(target)
+    setAgentFeedback(null)
+    try {
+      const res = await window.mailAgent.mcp.uninstallAgent(target)
+      setAgentFeedback({ ok: res.ok, msg: res.message })
+      await refreshAgents()
+    } catch (err) {
+      setAgentFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusyAgent(null)
+    }
+  }
+
+  const handleSyncAllAgents = async () => {
+    setBusyAgent('sync-all')
+    setAgentFeedback(null)
+    try {
+      const res = await window.mailAgent.mcp.syncAgents()
+      if (res.failed.length > 0) {
+        setAgentFeedback({
+          ok: false,
+          msg: `同步完成：成功 ${res.updated.length} 个，失败 ${res.failed.length} 个（${res.failed[0].error}）`
+        })
+      } else {
+        setAgentFeedback({
+          ok: true,
+          msg: res.updated.length > 0 ? `已同步更新 ${res.updated.length} 个已接入客户端的配置` : '所有已接入客户端配置均已是最新'
+        })
+      }
+      await refreshAgents()
+    } catch (err) {
+      setAgentFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusyAgent(null)
+    }
+  }
+
+  const handleTestMcpConnection = async () => {
+    setMcpTestBusy(true)
+    setMcpTestFeedback(null)
+    try {
+      const res = await window.mailAgent.mcp.testConnection()
+      setMcpTestFeedback({
+        ok: res.ok,
+        msg: res.ok ? `连接正常 · ${res.toolCount ?? 0} 个工具可用` : res.error || '连接失败'
+      })
+    } catch (err) {
+      setMcpTestFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setMcpTestBusy(false)
     }
   }
 
@@ -328,6 +399,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setMcpPort(status.port)
       onMcpUpdated(status)
       setMcpLogs(status.recentLogs)
+      setMcpTestFeedback(null)
+      await refreshAgents()
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setMcpError(message)
@@ -354,7 +427,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const status = await window.mailAgent.mcp.rotateToken()
       setMcp(status)
       onMcpUpdated(status)
-      notify('Token 已重置，请更新已连接的 Agent 配置')
+      setMcpTestFeedback(null)
+      await refreshAgents()
+      notify('Token 已重置，已自动同步现有 Agent 配置（请按提示刷新对应客户端）')
     } catch (err) {
       notifyError(err)
     } finally {
@@ -926,27 +1001,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'mcp' && mcp && (
             <div className="space-y-4">
-              <div className="p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2.5 h-2.5 rounded-full ${mcp.running ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-                    <span className="font-semibold text-[13px]">本地 MCP Server {mcp.running ? '运行中' : '已停止'}</span>
+              <div className="p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2.5 h-2.5 rounded-full ${mcp.running ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+                      <span className="font-semibold text-[13px]">本地 MCP Server {mcp.running ? '运行中' : '已停止'}</span>
+                    </div>
+                    <p className="text-[12px] text-[var(--label-secondary)] mt-0.5">
+                      仅监听本机回环地址 <code className="font-mono">{mcp.endpointUrl}</code>，供其他 AI Agent 安全读取与协同处理邮件。
+                    </p>
                   </div>
-                  <p className="text-[12px] text-[var(--label-secondary)] mt-0.5">
-                    仅监听本机回环地址 <code className="font-mono">{mcp.endpointUrl}</code>，供其他 AI Agent 安全读取与协同处理邮件。
-                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={handleTestMcpConnection}
+                      disabled={mcpTestBusy || !mcp.running}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] bg-[var(--bg)] border border-[var(--separator)] hover:border-[var(--tint)] disabled:opacity-40"
+                    >
+                      {mcpTestBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}
+                      测试连接
+                    </button>
+                    <button
+                      onClick={() => handleUpdateMcp({ enabled: !mcp.running })}
+                      disabled={busyMcp}
+                      className={`px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50 ${
+                        mcp.running
+                          ? 'bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/15'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      }`}
+                    >
+                      {busyMcp ? '处理中…' : mcp.running ? '停止服务' : '启动服务'}
+                    </button>
+                  </div>
                 </div>
-                <button
-                  onClick={() => handleUpdateMcp({ enabled: !mcp.running })}
-                  disabled={busyMcp}
-                  className={`px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50 ${
-                    mcp.running
-                      ? 'bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/15'
-                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                  }`}
-                >
-                  {busyMcp ? '处理中…' : mcp.running ? '停止服务' : '启动服务'}
-                </button>
+                {mcpTestFeedback && (
+                  <div
+                    className={`flex items-center gap-1.5 text-[12px] ${
+                      mcpTestFeedback.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {mcpTestFeedback.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                    <span>{mcpTestFeedback.msg}</span>
+                  </div>
+                )}
               </div>
 
               {(mcpError || (mcp.lastError && !mcp.running)) && (
@@ -1016,90 +1113,201 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </label>
 
-              <section className="p-3 rounded-xl border border-[var(--separator)] space-y-2">
-                <label htmlFor="agent-client" className="block text-[13px] font-medium">
-                  连接本机 Agent
-                </label>
-                <div className="flex items-center flex-wrap gap-2 text-[12px]">
-                  <select
-                    id="agent-client"
-                    value={agent}
-                    disabled={settingUp}
-                    onChange={(e) => {
-                      setAgent(e.target.value as typeof agent)
-                      setSetupMessage('')
-                    }}
-                    className="px-2 py-1.5 rounded-lg bg-[var(--bg-secondary)]"
-                  >
-                    <option value="codex">Codex</option>
-                    <option value="cursor">Cursor</option>
-                    <option value="claude">Claude Desktop</option>
-                  </select>
+              <section className="p-3.5 rounded-xl border border-[var(--separator)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[13px] font-medium">一键接入本机 Agent</div>
+                    <div className="text-[11px] text-[var(--label-secondary)]">
+                      直接写入对应客户端的 MCP 配置文件（不依赖终端环境变量，修改端口/Token 时自动同步）。
+                    </div>
+                  </div>
                   <button
-                    disabled={settingUp || !mcp.running}
-                    onClick={() => setupAgent('install')}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white disabled:opacity-40"
+                    onClick={() => void refreshAgents()}
+                    title="重新检测本机客户端状态"
+                    className="p-1.5 rounded-lg text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/5 dark:hover:bg-white/10"
                   >
-                    一键配置
-                  </button>
-                  <button
-                    disabled={settingUp || !mcp.running}
-                    onClick={() => setupAgent('share')}
-                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline"
-                  >
-                    发送给 Agent…
-                  </button>
-                  <button
-                    disabled={settingUp || !mcp.running}
-                    onClick={() => setupAgent('copy')}
-                    className="px-2 py-1.5 text-[var(--tint-text)] hover:underline"
-                  >
-                    复制配置指令
+                    <RefreshCw className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                {setupMessage && (
-                  <p role="status" className="text-[12px]">
-                    {setupMessage}
-                  </p>
+
+                {agentList.some((item) => item.configured && item.needsUpdate) && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[12px]">
+                    <span>部分已接入客户端的端口或 Token 与当前不一致</span>
+                    <button
+                      onClick={handleSyncAllAgents}
+                      disabled={busyAgent !== null}
+                      className="px-2.5 py-1 rounded-md bg-amber-500 text-white text-[11px] font-medium hover:bg-amber-600 disabled:opacity-50"
+                    >
+                      {busyAgent === 'sync-all' ? '同步中…' : '一键同步全部'}
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  {agentList.map((item) => {
+                    const isBusy = busyAgent === item.id || busyAgent === 'sync-all'
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)]"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[12px] font-medium">{item.name}</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.08] text-[var(--label-secondary)]">
+                              {item.transport === 'http' ? 'HTTP 直连' : 'Stdio 桥接'}
+                            </span>
+                            {item.configured && !item.needsUpdate ? (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium">
+                                已接入
+                              </span>
+                            ) : item.configured && item.needsUpdate ? (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
+                                需更新
+                              </span>
+                            ) : item.detected ? (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-[var(--label)]">
+                                已检测到
+                              </span>
+                            ) : (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.05] text-[var(--label-secondary)]">
+                                未检测到
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[var(--label-secondary)] font-mono truncate mt-0.5" title={item.configPath}>
+                            {item.configPath}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={async () => {
+                              const res = await window.mailAgent.mcp.revealAgentConfig(item.id)
+                              if (!res.ok && res.error) setAgentFeedback({ ok: false, msg: res.error })
+                            }}
+                            title="在 Finder 中打开配置文件位置"
+                            className="p-1.5 rounded-md text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/5 dark:hover:bg-white/10"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          </button>
+
+                          {!item.configured ? (
+                            <button
+                              disabled={isBusy}
+                              onClick={() => handleInstallAgent(item.id)}
+                              className="px-2.5 py-1 rounded-md bg-[var(--tint)] hover:bg-[var(--tint-hover)] text-white text-[11px] font-medium disabled:opacity-50"
+                            >
+                              {isBusy ? '写入中…' : '一键接入'}
+                            </button>
+                          ) : item.needsUpdate ? (
+                            <>
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleInstallAgent(item.id)}
+                                className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-medium disabled:opacity-50"
+                              >
+                                {isBusy ? '更新中…' : '更新配置'}
+                              </button>
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleUninstallAgent(item.id)}
+                                className="px-2 py-1 rounded-md text-[11px] text-[var(--label-secondary)] hover:text-red-500 hover:bg-red-500/10 disabled:opacity-50"
+                              >
+                                移除
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleInstallAgent(item.id)}
+                                className="px-2 py-1 rounded-md text-[11px] text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50"
+                              >
+                                {isBusy ? '写入中…' : '重新写入'}
+                              </button>
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleUninstallAgent(item.id)}
+                                className="px-2 py-1 rounded-md text-[11px] text-[var(--label-secondary)] hover:text-red-500 hover:bg-red-500/10 disabled:opacity-50"
+                              >
+                                移除
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {agentFeedback && (
+                  <div
+                    role="status"
+                    className={`flex items-start gap-1.5 px-2.5 py-2 rounded-lg text-[12px] ${
+                      agentFeedback.ok
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-500/10 text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {agentFeedback.ok ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{agentFeedback.msg}</span>
+                  </div>
                 )}
               </section>
 
-              <div className="space-y-3">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[12px] font-medium">
-                      方式 A：Streamable HTTP 配置（Cursor / Antigravity / 现代 MCP 客户端）
-                    </span>
-                    <button
-                      onClick={() => copyText('http', httpConfigSnippet)}
-                      className="inline-flex items-center gap-1 text-[11px] text-[var(--tint-text)] hover:underline"
-                    >
-                      {copiedKey === 'http' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      {copiedKey === 'http' ? '已复制' : '复制 JSON'}
-                    </button>
-                  </div>
-                  <pre className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] text-[11px] font-mono overflow-x-auto select-text">
-                    {httpConfigSnippet}
-                  </pre>
-                </div>
+              <div className="rounded-xl border border-[var(--separator)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowManualMcp((prev) => !prev)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-[12px] font-medium bg-[var(--bg-secondary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                >
+                  <span>手动配置 / 其他 MCP 客户端（JSON 片段）</span>
+                  {showManualMcp ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                </button>
+                {showManualMcp && (
+                  <div className="p-3.5 space-y-3 border-t border-[var(--separator)]">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[12px] font-medium">
+                          方式 A：Streamable HTTP 配置（Cursor / Antigravity / 现代 MCP 客户端）
+                        </span>
+                        <button
+                          onClick={() => copyText('http', httpConfigSnippet)}
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--tint-text)] hover:underline"
+                        >
+                          {copiedKey === 'http' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          {copiedKey === 'http' ? '已复制' : '复制 JSON'}
+                        </button>
+                      </div>
+                      <pre className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] text-[11px] font-mono overflow-x-auto select-text">
+                        {httpConfigSnippet}
+                      </pre>
+                    </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[12px] font-medium">
-                      方式 B：Stdio 桥接配置（Claude Desktop 等仅支持 Stdio 的客户端）
-                    </span>
-                    <button
-                      onClick={() => copyText('stdio', stdioConfigSnippet)}
-                      className="inline-flex items-center gap-1 text-[11px] text-[var(--tint-text)] hover:underline"
-                    >
-                      {copiedKey === 'stdio' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      {copiedKey === 'stdio' ? '已复制' : '复制 JSON'}
-                    </button>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[12px] font-medium">
+                          方式 B：Stdio 桥接配置（Claude Desktop 等仅支持 Stdio 的客户端）
+                        </span>
+                        <button
+                          onClick={() => copyText('stdio', stdioConfigSnippet)}
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--tint-text)] hover:underline"
+                        >
+                          {copiedKey === 'stdio' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          {copiedKey === 'stdio' ? '已复制' : '复制 JSON'}
+                        </button>
+                      </div>
+                      <pre className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] text-[11px] font-mono overflow-x-auto select-text">
+                        {stdioConfigSnippet}
+                      </pre>
+                    </div>
                   </div>
-                  <pre className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--separator)] text-[11px] font-mono overflow-x-auto select-text">
-                    {stdioConfigSnippet}
-                  </pre>
-                </div>
+                )}
               </div>
 
               <div>

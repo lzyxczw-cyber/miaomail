@@ -309,3 +309,31 @@ export interface EmailTranslationResult {
   truncated?: boolean
   translatedAt: string
 }
+
+export type AgentTarget =
+  | 'cursor'
+  | 'claude-code'
+  | 'claude'
+  | 'codex'
+  | 'antigravity'
+  | 'windsurf'
+  | 'workbuddy'
+  | 'dsh'
+
+export interface AgentIntegrationInfo {
+  id: AgentTarget
+  name: string
+  transport: 'http' | 'stdio'
+  configPath: string
+  detected: boolean
+  configured: boolean
+  needsUpdate: boolean
+  reloadHint: string
+}
+
+export interface AgentSetupResult {
+  ok: boolean
+  target: AgentTarget
+  configPath: string
+  message: string
+}

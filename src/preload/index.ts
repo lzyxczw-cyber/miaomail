@@ -3,6 +3,9 @@ import type {
   Account,
   AccountInput,
   ActionLog,
+  AgentIntegrationInfo,
+  AgentSetupResult,
+  AgentTarget,
   AiConfig,
   AiRule,
   AppPreferences,
@@ -182,10 +185,15 @@ export const mailAgentApi = {
     delete: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('rules:delete', id)
   },
   mcp: {
-    configureAgent: (
-      target: 'codex' | 'cursor' | 'claude',
-      action: 'install' | 'share' | 'copy'
-    ): Promise<void> => ipcRenderer.invoke('mcp:configureAgent', target, action),
+    listAgents: (): Promise<AgentIntegrationInfo[]> => ipcRenderer.invoke('mcp:listAgents'),
+    installAgent: (target: AgentTarget): Promise<AgentSetupResult> => ipcRenderer.invoke('mcp:installAgent', target),
+    uninstallAgent: (target: AgentTarget): Promise<AgentSetupResult> => ipcRenderer.invoke('mcp:uninstallAgent', target),
+    syncAgents: (): Promise<{ updated: AgentTarget[]; failed: Array<{ target: AgentTarget; error: string }> }> =>
+      ipcRenderer.invoke('mcp:syncAgents'),
+    revealAgentConfig: (target: AgentTarget): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('mcp:revealAgentConfig', target),
+    testConnection: (): Promise<{ ok: boolean; toolCount?: number; error?: string }> =>
+      ipcRenderer.invoke('mcp:testConnection'),
     getStatus: (): Promise<McpStatus> => ipcRenderer.invoke('mcp:getStatus'),
     updateConfig: (input: Partial<McpConfig>): Promise<McpStatus> => ipcRenderer.invoke('mcp:updateConfig', input),
     rotateToken: (): Promise<McpStatus> => ipcRenderer.invoke('mcp:rotateToken'),

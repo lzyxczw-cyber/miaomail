@@ -1,9 +1,18 @@
 import fs from 'fs'
 import path from 'path'
-import { cleanupConnectionFiles, configureAgent, type AgentTarget, type SetupAction } from './services/agent-setup'
+import {
+  cleanupConnectionFiles,
+  installAgent,
+  listAgentIntegrations,
+  revealAgentConfig,
+  syncConfiguredAgents,
+  testMcpConnection,
+  uninstallAgent
+} from './services/agent-setup'
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
 import type {
   AccountInput,
+  AgentTarget,
   AiCategory,
   AiConfig,
   AiRule,
@@ -483,14 +492,22 @@ export function registerIpcHandlers(
   })
 
   // ---------- MCP ----------
-  ipcMain.handle('mcp:configureAgent', (event, target: AgentTarget, action: SetupAction) =>
-    configureAgent(mcp.getStatus(), target, action, BrowserWindow.fromWebContents(event.sender))
-  )
+  ipcMain.handle('mcp:listAgents', () => listAgentIntegrations(mcp.getStatus()))
+  ipcMain.handle('mcp:installAgent', (_e, target: AgentTarget) => installAgent(mcp.getStatus(), target))
+  ipcMain.handle('mcp:uninstallAgent', (_e, target: AgentTarget) => uninstallAgent(target))
+  ipcMain.handle('mcp:syncAgents', () => syncConfiguredAgents(mcp.getStatus()))
+  ipcMain.handle('mcp:revealAgentConfig', (_e, target: AgentTarget) => revealAgentConfig(target))
+  ipcMain.handle('mcp:testConnection', () => testMcpConnection(mcp.getStatus()))
   ipcMain.handle('mcp:getStatus', () => mcp.getStatus())
-  ipcMain.handle('mcp:updateConfig', async (_e, input: Partial<McpConfig>) => mcp.updateConfig(input))
+  ipcMain.handle('mcp:updateConfig', async (_e, input: Partial<McpConfig>) => {
+    const status = await mcp.updateConfig(input)
+    await syncConfiguredAgents(status).catch(() => {})
+    return status
+  })
   ipcMain.handle('mcp:rotateToken', async () => {
     const status = mcp.rotateToken()
-    await cleanupConnectionFiles(status.token)
+    await cleanupConnectionFiles(status.token, status)
+    await syncConfiguredAgents(status).catch(() => {})
     return status
   })
 

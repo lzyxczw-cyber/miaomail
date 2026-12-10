@@ -32,7 +32,7 @@
 | **实时系统通知与 Dock 角标** | 新邮件即时桌面通知（支持「全部新邮件 / 仅重要及高优先级 / 关闭」切换，点击通知直接定位并打开对应邮件）；macOS Dock 图标实时显示未读数角标；后台定时收信与 AI 开关解耦，未配置 AI 也能自动收信提醒 |
 | **iCloud Drive 同步配置** | 通过本机 iCloud Drive 自动双向同步偏好设置、AI 规则、账号元数据（不含密码/授权码）与按月分片的 AI 分拣状态，方便多台 Mac 协同使用 |
 | **每日邮件简报** | 自定义提醒时间，通过 macOS 原生系统通知推送近 24 小时收件、重要邮件与待回复汇总（休眠错过自动补发） |
-| **内置本地 MCP Server** | 仅监听 `127.0.0.1` + Bearer Token 鉴权（不支持 URL query token），内置 7 个标准化 MCP Tool，支持一键配置 Codex / Cursor / Claude Desktop，并实时审计外部 Agent 调用日志（同时写入本地审计表） |
+| **内置本地 MCP Server** | 仅监听 `127.0.0.1` + Bearer Token 鉴权（不支持 URL query token），内置 7 个标准化 MCP Tool，支持自动检测并一键接入 Cursor / Claude Code / Claude Desktop / Codex / Antigravity / Windsurf / WorkBuddy / dsh，修改端口或 Token 时自动同步，并支持一键连接测试与实时审计日志 |
 
 ---
 
@@ -70,7 +70,7 @@
   * `create_draft` — 安全创建本地草稿供人工审核（多账号时必须显式传 accountId）
   * `organize_email` — 标记已读 / 星标 / 归档 / 修改分类
   * `send_email` — 直接发送邮件（**默认关闭**，需在设置中手动开启以保障安全）
-* 客户端「设置 → MCP 服务」支持**一键配置 Codex / Cursor / Claude Desktop**，也可一键复制 Streamable HTTP / Stdio JSON 配置；端口非法或被占用时会回滚配置并给出错误提示。
+* 客户端「设置 → MCP 服务」支持**自动检测本机已安装的 8 大 AI 客户端（Cursor / Claude Code / Claude Desktop / Codex / Antigravity / Windsurf / WorkBuddy / dsh）**并展示接入状态（已接入 / 需更新 / 已检测到 / 未检测到），可**一键写入、更新、移除配置或测试连通性**；修改端口或重置 Token 时会自动同步已接入客户端的配置，也可展开手动复制 Streamable HTTP / Stdio JSON 配置。端口非法或被占用时会回滚配置并给出错误提示。
 
 ---
 

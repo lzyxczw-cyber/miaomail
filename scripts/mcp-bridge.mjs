@@ -23,17 +23,26 @@ function readConnectionFile(file) {
   }
 }
 
-const connection = process.argv[2] === '--connection' ? readConnectionFile(process.argv[3]) : null
-const endpoint =
-  connection?.endpoint ||
-  process.env.MIAOMAIL_MCP_URL ||
-  process.env.MAIL_AGENT_MCP_URL ||
-  'http://127.0.0.1:3847/mcp'
-const token =
-  connection?.token ||
-  process.env.MIAOMAIL_MCP_TOKEN ||
-  process.env.MAIL_AGENT_MCP_TOKEN ||
-  ''
+const connectionFile = process.argv[2] === '--connection' ? process.argv[3] : ''
+let cachedConnection = readConnectionFile(connectionFile)
+
+function resolveConnection() {
+  if (connectionFile) {
+    const latest = readConnectionFile(connectionFile)
+    if (latest) cachedConnection = latest
+  }
+  const endpoint =
+    cachedConnection?.endpoint ||
+    process.env.MIAOMAIL_MCP_URL ||
+    process.env.MAIL_AGENT_MCP_URL ||
+    'http://127.0.0.1:3847/mcp'
+  const token =
+    cachedConnection?.token ||
+    process.env.MIAOMAIL_MCP_TOKEN ||
+    process.env.MAIL_AGENT_MCP_TOKEN ||
+    ''
+  return { endpoint, token }
+}
 
 function writeLine(obj) {
   try {
@@ -44,6 +53,7 @@ function writeLine(obj) {
 }
 
 async function forward(rawLine, reqObj) {
+  const { endpoint, token } = resolveConnection()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error('request timeout')), REQUEST_TIMEOUT_MS)
   try {
