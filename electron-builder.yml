@@ -16,6 +16,7 @@ afterSign: scripts/adhoc-sign.mjs
 mac:
   icon: build/icon.icns
   category: public.app-category.productivity
+  artifactName: MiaoMail-${version}-${arch}-mac.${ext}
   target:
     - dmg
     - zip
@@ -25,6 +26,8 @@ mac:
   # 未公证的 Developer ID 签名会被 macOS LaunchServices 直接拦截，而完全不重签会残留损坏的上游 Electron 签名。
   # 如要对外正式公证分发，请改为正式签名 + notarize，并移除此行与 afterSign。
   identity: null
+dmg:
+  artifactName: MiaoMail-${version}-${arch}.dmg
 # 关闭 asar 完整性校验的 Electron fuse：
 # 当前 electron-builder 26 + Electron 36 组合在本地打包时写入 Info.plist 的
 # ElectronAsarIntegrity 与实际 app.asar 的 SHA256 不一致（实测 9488… vs 715f…），
