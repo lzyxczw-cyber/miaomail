@@ -413,18 +413,47 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         defer { isSyncing = false }
 
         var totalFetched = 0
-        var lastErr: String?
+        var succeeded = 0
+        var failures: [(email: String, reason: String)] = []
+        var missingAuth: [String] = []
+
         for acc in realAccounts {
-            let fetched = await syncSingleInternal(accountId: acc.id)
-            totalFetched += fetched.count
-            if let err = fetched.error { lastErr = err }
+            // Do not treat "no app password saved yet" as a sync failure: those accounts
+            // are listed separately so one broken account cannot mask the others' result.
+            guard acc.hasPassword else {
+                missingAuth.append(acc.email)
+                continue
+            }
+            let result = await syncSingleInternal(accountId: acc.id)
+            totalFetched += result.count
+            if let err = result.error {
+                failures.append((acc.email, err))
+            } else {
+                succeeded += 1
+            }
         }
         refreshNotificationBadge()
-        if let lastErr {
-            showToast(lastErr, isError: true)
-        } else {
-            showToast("同步完成：新拉取 \(totalFetched) 封邮件")
+
+        if succeeded == 0 && failures.isEmpty && !missingAuth.isEmpty {
+            showToast("有 " + String(missingAuth.count) + " 个账号缺少授权码，请编辑账号补充后再同步", isError: true)
+            return
         }
+        if failures.isEmpty && missingAuth.isEmpty {
+            showToast("同步完成：新拉取 " + String(totalFetched) + " 封邮件")
+            return
+        }
+
+        var parts: [String] = []
+        if succeeded > 0 {
+            parts.append("已同步 " + String(succeeded) + " 个账号、新拉取 " + String(totalFetched) + " 封")
+        }
+        if let firstFailure = failures.first {
+            parts.append(String(failures.count) + " 个账号同步失败：" + firstFailure.reason)
+        }
+        if !missingAuth.isEmpty {
+            parts.append(String(missingAuth.count) + " 个账号缺少授权码")
+        }
+        showToast(parts.joined(separator: "；"), isError: !failures.isEmpty)
     }
 
     func syncAccount(id: String) async {
