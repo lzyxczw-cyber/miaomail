@@ -75,7 +75,7 @@
 
 前往 [Releases](https://github.com/lzyxczw-cyber/miaomail/releases) 页面下载最新版本的 `.dmg` 或 `.zip` 安装包（Apple Silicon `arm64`）。
 
-> 本项目当前为自签名本地构建，首次打开若系统提示无法验证开发者，可在「系统设置 → 隐私与安全性」中选择「仍要打开」，或右键点击应用图标选择「打开」。
+> 本版本已通过 **Apple Developer ID 正式签名**与 **Apple 官方公证（Notarized）**，下载后拖入「应用程序」即可直接双击打开，无需手动绕过 Gatekeeper。
 
 ---
 
@@ -83,13 +83,12 @@
 
 ```bash
 pnpm install
-pnpm package:mac          # 产物在 dist/：喵邮-<version>-arm64.dmg / .zip
+pnpm package:mac          # 使用钥匙串 Developer ID + Apple 公证打包，产物为 dist/MiaoMail-<version>-arm64.dmg / .zip
+pnpm package:mac:local    # 仅本机测试时跳过公证，执行 ad-hoc 签名
 cp -R dist/mac-arm64/喵邮.app /Applications/   # 或直接双击 dmg 拖入「应用程序」
 ```
 
-* 本项目默认使用 **ad-hoc 签名**（`identity: null`），因为未公证的 Developer ID 签名会被
-  macOS 的 LaunchServices 判定为 `Unnotarized Developer ID` 并拒绝启动。若要对外分发，
-  请改为正式签名 + `notarize`，并删除 `electron-builder.yml` 中的 `identity: null`。
+* 正式发布构建需提前在本机钥匙串存入公证凭据（`xcrun notarytool store-credentials "miaomail-notary" --apple-id "<Apple ID>" --team-id "CQ7PB894B4"`）；未配置公证凭据的开发者可使用 `pnpm package:mac:local` 做本地免公证构建。
 * 首次启动会弹出系统钥匙串授权（"喵邮" 想要使用钥匙串中的 "miaomail Safe Storage"），
   点「始终允许」并输入登录密码即可，只需授权一次。
 * 数据目录固定为 `~/Library/Application Support/miaomail`，与开发模式共用；升级时不会丢数据，

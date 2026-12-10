@@ -12,7 +12,8 @@ files:
 asarUnpack:
   - scripts/mcp-bridge.mjs
   - scripts/configure-agent.mjs
-afterSign: scripts/adhoc-sign.mjs
+afterSign: scripts/notarize.mjs
+afterAllArtifactBuild: scripts/notarize-dmg.mjs
 mac:
   icon: build/icon.icns
   category: public.app-category.productivity
@@ -20,12 +21,10 @@ mac:
   target:
     - dmg
     - zip
-  hardenedRuntime: false
+  hardenedRuntime: true
   gatekeeperAssess: false
-  # 跳过钥匙串签名，由 afterSign 中的 scripts/adhoc-sign.mjs 执行真正的 ad-hoc（--sign -）签名：
-  # 未公证的 Developer ID 签名会被 macOS LaunchServices 直接拦截，而完全不重签会残留损坏的上游 Electron 签名。
-  # 如要对外正式公证分发，请改为正式签名 + notarize，并移除此行与 afterSign。
-  identity: null
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
 dmg:
   artifactName: MiaoMail-${version}-${arch}.dmg
 # 关闭 asar 完整性校验的 Electron fuse：
