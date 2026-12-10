@@ -5,7 +5,7 @@ struct EmailListView: View {
 
     private var navigationTitleText: String {
         if let accId = appState.selectedAccountId,
-           let account = appState.accounts.first(where: { $0.id == accId }) {
+           let account = appState.activeAccounts.first(where: { $0.id == accId }) {
             return account.displayName
         }
         return appState.selectedFolder.title
@@ -13,7 +13,7 @@ struct EmailListView: View {
 
     var body: some View {
         Group {
-            if appState.accounts.isEmpty && appState.emails.isEmpty {
+            if appState.activeAccounts.isEmpty && appState.emails.isEmpty {
                 ScrollView {
                     VStack(spacing: 20) {
                         Image(systemName: "envelope.badge.shield.half.filled")
@@ -124,6 +124,8 @@ struct EmailListView: View {
                     }
                 }
                 .listStyle(.plain)
+                // Reserve room for the floating bottom toolbar of the sidebar column.
+                .contentMargins(.bottom, 64, for: .scrollContent)
                 .refreshable {
                     if let accId = appState.selectedAccountId {
                         await appState.syncAccount(id: accId)
@@ -168,7 +170,7 @@ struct EmailListView: View {
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
-                .disabled(appState.accounts.isEmpty)
+                .disabled(appState.activeAccounts.isEmpty)
                 .accessibilityLabel("写邮件")
             }
         }
@@ -232,7 +234,7 @@ private struct EmailRowView: View {
                 }
             }
 
-            Text(email.aiSummary ?? email.snippet)
+            Text(email.aiSummary ?? (email.snippet.isEmpty ? "（无正文预览）" : email.snippet))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)

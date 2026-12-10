@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var prefsDraft: AppPreferences = .default
     @State private var icloudDraft: ICloudSyncConfig = .default
     @State private var syncingICloud: Bool = false
+    @State private var iCloudAvailable: Bool = false
 
     private var endpointChanged: Bool {
         guard aiDraft.hasApiKey, let savedEndpoint else { return false }
@@ -60,10 +61,13 @@ struct SettingsView: View {
                         }
                     }
 
-                    TextField("API Base URL", text: $aiDraft.baseUrl)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    LabeledContent("接口地址") {
+                        TextField("https://api.example.com/v1", text: $aiDraft.baseUrl)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .multilineTextAlignment(.trailing)
+                    }
 
                     SecureField(
                         aiDraft.hasApiKey && !endpointChanged ? "••••••••••••••••（已存入钥匙串）" : "粘贴 API Key",
@@ -81,13 +85,19 @@ struct SettingsView: View {
                             .foregroundStyle(.orange)
                     }
 
-                    TextField("主力模型（问答 / 帮写）", text: $aiDraft.model)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    LabeledContent("主力模型") {
+                        TextField("问答 / 帮写", text: $aiDraft.model)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .multilineTextAlignment(.trailing)
+                    }
 
-                    TextField("轻量模型（分拣 / 翻译）", text: $aiDraft.fastModel)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    LabeledContent("轻量模型") {
+                        TextField("分拣 / 翻译", text: $aiDraft.fastModel)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .multilineTextAlignment(.trailing)
+                    }
 
                     Toggle("收信后自动 AI 分类与摘要", isOn: $aiDraft.autoTriageOnSync)
 
@@ -149,11 +159,12 @@ struct SettingsView: View {
                     HStack {
                         Text("iCloud Drive 状态")
                         Spacer()
-                        Text(ICloudSyncService.isAvailable ? "可用" : "不可用")
-                            .foregroundStyle(ICloudSyncService.isAvailable ? .green : .secondary)
+                        Text(iCloudAvailable ? "可用" : "不可用")
+                            .foregroundStyle(iCloudAvailable ? .green : .secondary)
                     }
 
                     Toggle("开启跨端同步", isOn: $icloudDraft.enabled)
+                        .disabled(!iCloudAvailable)
                         .onChange(of: icloudDraft.enabled) { _, _ in
                             appState.updateICloudConfig(icloudDraft)
                         }
@@ -185,7 +196,9 @@ struct SettingsView: View {
                 } header: {
                     Text("iCloud Drive 同步配置")
                 } footer: {
-                    Text("使用同一 Apple ID 时，可与 macOS 版喵邮自动同步规则、AI 摘要和账号列表；授权码与 API Key 仅存本机钥匙串，绝不上传云端。")
+                    Text(iCloudAvailable
+                         ? "使用同一 Apple ID 时，可与 macOS 版喵邮自动同步规则、AI 摘要和账号列表；授权码与 API Key 仅存本机钥匙串，绝不上传云端。"
+                         : "当前设备不可用（需要登录 iCloud 并允许喵邮使用 iCloud Drive），开启后会立即失败。")
                 }
 
                 // 4. Rules
@@ -260,6 +273,9 @@ struct SettingsView: View {
                 }
             }
             .onAppear {
+                // Resolve the ubiquity container once instead of on every redraw
+                // (the call can block for hundreds of milliseconds).
+                iCloudAvailable = ICloudSyncService.isAvailable
                 aiDraft = appState.aiConfig
                 savedEndpoint = (appState.aiConfig.provider, appState.aiConfig.baseUrl)
                 prefsDraft = appState.preferences

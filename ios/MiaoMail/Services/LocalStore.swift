@@ -23,7 +23,15 @@ final class LocalStore {
     private func load<T: Decodable>(_ name: String, defaultValue: T) -> T {
         let url = fileURL(name)
         guard let data = try? Data(contentsOf: url) else { return defaultValue }
-        return (try? decoder.decode(T.self, from: data)) ?? defaultValue
+        if let decoded = try? decoder.decode(T.self, from: data) {
+            return decoded
+        }
+        // Never let an unreadable file be silently replaced by an empty one on the next
+        // save: keep a copy next to it so the data can still be recovered.
+        let stamp = Int(Date().timeIntervalSince1970)
+        let backup = baseDir.appendingPathComponent(name + ".corrupt-" + String(stamp))
+        try? FileManager.default.copyItem(at: url, to: backup)
+        return defaultValue
     }
 
     private func save<T: Encodable>(_ value: T, to name: String) {

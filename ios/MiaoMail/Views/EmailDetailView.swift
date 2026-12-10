@@ -240,6 +240,36 @@ struct EmailDetailView: View {
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                 }
 
+                // Attachments
+                if let attachments = email.attachments, !attachments.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("附件 \(attachments.count)", systemImage: "paperclip")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        ForEach(attachments) { item in
+                            HStack(spacing: 10) {
+                                Image(systemName: "doc.fill")
+                                    .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                    Text("\(item.mimeType) · \(item.displaySize)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        Text("当前版本仅展示附件信息，暂不支持下载与发送附件。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(14)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                }
+
                 // Remote image privacy banner
                 if hasRemoteImages && !email.isSpam && (viewMode != .translated || translation == nil) {
                     HStack(spacing: 8) {
@@ -285,6 +315,9 @@ struct EmailDetailView: View {
             .frame(maxWidth: 680, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding()
+            // The bottom toolbar floats above the content on iPhone, so reserve room or
+            // it covers the last line of the message.
+            .padding(.bottom, 56)
         }
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: email.id) { _, newId in
@@ -401,6 +434,7 @@ struct EmailDetailView: View {
                     Image(systemName: email.isStarred ? "star.fill" : "star")
                         .foregroundStyle(email.isStarred ? .orange : .primary)
                 }
+                .accessibilityLabel(email.isStarred ? "取消星标" : "加星标")
 
                 Spacer()
 
@@ -409,6 +443,7 @@ struct EmailDetailView: View {
                 } label: {
                     Image(systemName: "trash")
                 }
+                .accessibilityLabel(email.isDeleted ? "从回收站恢复" : "移到回收站")
             }
         }
     }

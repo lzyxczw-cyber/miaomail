@@ -214,8 +214,22 @@ enum ICloudSyncService {
                 remoteList = envelope.accounts
             }
 
+            // Propagate deletions from other devices instead of re-adding the account.
+            for remote in remoteList where remote.deletedAt != nil {
+                if let idx = accounts.firstIndex(where: {
+                    !$0.isDemo
+                        && $0.deletedAt == nil
+                        && $0.email.lowercased() == remote.email.lowercased()
+                }) {
+                    accounts[idx].deletedAt = remote.deletedAt
+                    accounts[idx].updatedAt = remote.updatedAt
+                    report.pulledAccounts += 1
+                }
+            }
+
             for remote in remoteList where remote.deletedAt == nil {
                 if !accounts.contains(where: { $0.email.lowercased() == remote.email.lowercased() && !$0.isDemo }) {
+                    // (tombstones count as present, so a deleted account is not resurrected)
                     accounts.append(
                         Account(
                             id: UUID().uuidString,

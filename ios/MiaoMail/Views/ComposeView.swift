@@ -20,10 +20,10 @@ struct ComposeView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if !appState.accounts.isEmpty {
+                if !appState.activeAccounts.isEmpty {
                     Section {
                         Picker("发件账号", selection: $selectedAccountId) {
-                            ForEach(appState.accounts) { acc in
+                            ForEach(appState.activeAccounts) { acc in
                                 Text("\(acc.displayName) (\(acc.email))").tag(acc.id)
                             }
                         }
@@ -107,9 +107,15 @@ struct ComposeView: View {
     private func populateInitialValues() {
         if let reply = context.replyTo {
             selectedAccountId = reply.accountId
+            let selfAddress = appState.activeAccounts.first(where: { $0.id == reply.accountId })?.email.lowercased() ?? ""
             to = reply.fromAddress
-            if context.replyAll && !reply.ccAddresses.isEmpty {
-                cc = reply.ccAddresses
+            if context.replyAll {
+                // Keep everyone who was on the original mail (except ourselves).
+                let others = mailboxAddresses(in: reply.toAddresses, excluding: selfAddress)
+                if !others.isEmpty { to = ([reply.fromAddress] + others).joined(separator: ", ") }
+                let ccOthers = mailboxAddresses(in: reply.ccAddresses, excluding: selfAddress)
+                    .filter { $0.lowercased() != reply.fromAddress.lowercased() }
+                if !ccOthers.isEmpty { cc = ccOthers.joined(separator: ", ") }
             }
             subject = reply.subject.lowercased().hasPrefix("re:") ? reply.subject : "Re: \(reply.subject)"
             let quoted = "\n\n---\n在 \(DateFormatting.fullDisplay(reply.date))，\(reply.senderDisplay) 写道：\n\(reply.textBody)"
@@ -123,7 +129,25 @@ struct ComposeView: View {
             subject = fwd.subject.lowercased().hasPrefix("fwd:") ? fwd.subject : "Fwd: \(fwd.subject)"
             mailBody = "\n\n---------- 转发邮件 ----------\n发件人：\(fwd.senderDisplay) <\(fwd.fromAddress)>\n主题：\(fwd.subject)\n\n\(fwd.textBody)"
         } else {
-            selectedAccountId = appState.selectedAccountId ?? appState.accounts.first?.id ?? ""
+            selectedAccountId = appState.selectedAccountId ?? appState.activeAccounts.first?.id ?? ""
+        }
+    }
+
+    /// Extracts bare addresses from a header value, dropping the given address and duplicates.
+    private func mailboxAddresses(in raw: String, excluding excluded: String) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var seen = Set<String>()
+        return trimmed.split(separator: ",").compactMap { part -> String? in
+            let item = part.trimmingCharacters(in: .whitespaces)
+            var address = item
+            if let open = item.lastIndex(of: "<"), let close = item.lastIndex(of: ">"), open < close {
+                address = String(item[item.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
+            }
+            let lower = address.lowercased()
+            guard lower.contains("@"), lower != excluded, !seen.contains(lower) else { return nil }
+            seen.insert(lower)
+            return item
         }
     }
 

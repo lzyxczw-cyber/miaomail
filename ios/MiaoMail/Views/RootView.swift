@@ -47,6 +47,7 @@ struct RootView: View {
                 .shadow(radius: 8, y: 4)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
+                .allowsHitTesting(false)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
