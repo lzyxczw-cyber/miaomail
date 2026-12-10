@@ -116,7 +116,7 @@ export const MAIL_PROVIDER_PRESETS: MailProviderPreset[] = [
   {
     id: 'outlook',
     label: 'Outlook / Hotmail',
-    badge: 'IMAP / 应用密码',
+    badge: '个人邮箱需 OAuth2',
     domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com'],
     imapHost: 'outlook.office365.com',
     imapPort: 993,
@@ -127,14 +127,14 @@ export const MAIL_PROVIDER_PRESETS: MailProviderPreset[] = [
     emailPlaceholder: 'you@outlook.com',
     passwordLabel: '密码 / 应用密码',
     passwordPlaceholder: '填入邮箱密码或 Microsoft 应用密码',
-    hint: '支持应用密码或组织允许的 IMAP/SMTP 登录。',
+    hint: 'Outlook.com 和 Hotmail 个人邮箱要求 OAuth2，当前喵邮尚未实现。仅在组织明确允许密码方式接入 IMAP/SMTP 时使用下方设置。',
     guideSteps: [
-      '登录 Outlook 网页版，在「设置」→「邮件」→「同步电子邮件」中确认已允许 IMAP 访问',
-      '若账号开启了双重验证，请前往 Microsoft 安全设置生成「应用密码」',
-      '将完整邮箱地址与密码填入下方并测试连接'
+      '个人 Outlook.com / Hotmail 账号请先使用微软官方客户端',
+      '组织账号请向管理员确认允许的认证方式和邮件服务器地址',
+      '仅在管理员确认支持密码方式时，展开高级设置并测试连接'
     ],
-    helpUrl: 'https://account.live.com/proofs/manage/additional',
-    helpLabel: '打开 Microsoft 安全设置'
+    helpUrl: 'https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com',
+    helpLabel: '查看微软邮箱接入说明'
   },
   {
     id: 'icloud',
@@ -243,11 +243,13 @@ export interface AiProviderPreset {
   baseUrl: string
   defaultModel: string
   defaultFastModel: string
+  keyUrl?: string
 }
 
 export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   {
     id: 'deepseek',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
     label: 'DeepSeek',
     provider: 'openai-compatible',
     baseUrl: 'https://api.deepseek.com/v1',
@@ -256,6 +258,7 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   },
   {
     id: 'openai',
+    keyUrl: 'https://platform.openai.com/api-keys',
     label: 'OpenAI',
     provider: 'openai-compatible',
     baseUrl: 'https://api.openai.com/v1',
@@ -264,6 +267,7 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   },
   {
     id: 'qwen',
+    keyUrl: 'https://bailian.console.aliyun.com/',
     label: '通义千问 (DashScope)',
     provider: 'openai-compatible',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -272,6 +276,7 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   },
   {
     id: 'moonshot',
+    keyUrl: 'https://platform.moonshot.cn/',
     label: 'Kimi (Moonshot)',
     provider: 'openai-compatible',
     baseUrl: 'https://api.moonshot.cn/v1',
@@ -280,6 +285,7 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   },
   {
     id: 'openrouter',
+    keyUrl: 'https://openrouter.ai/keys',
     label: 'OpenRouter',
     provider: 'openai-compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
@@ -288,6 +294,7 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   },
   {
     id: 'anthropic',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
     label: 'Anthropic Claude',
     provider: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
@@ -296,6 +303,7 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   },
   {
     id: 'google',
+    keyUrl: 'https://aistudio.google.com/app/apikey',
     label: 'Google Gemini',
     provider: 'google',
     baseUrl: '',

@@ -324,12 +324,17 @@ export default function App() {
     try {
       if (selectedAccountId) {
         const res = await window.mailAgent.mail.syncAccount(selectedAccountId)
-        notify(`同步完成：新拉取 ${res.fetched} 封邮件`)
+        if (res.error) notify(humanizeError(res.error), 'error')
+        else notify(`同步完成：新拉取 ${res.fetched} 封邮件`)
       } else {
         const results = await window.mailAgent.mail.syncAll()
         const fetched = results.reduce((sum, r) => sum + r.fetched, 0)
         const errs = results.filter((r) => r.error)
-        if (errs.length > 0) notify(`部分账号同步失败：${humanizeError(errs[0].error)}`, 'error')
+        if (errs.length > 0) {
+          const account = accounts.find((item) => item.id === errs[0].accountId)
+          const label = account?.name || account?.email || '邮箱'
+          notify(`${label} · ${humanizeError(errs[0].error)}${errs.length > 1 ? `（共 ${errs.length} 个账号有同步问题）` : ''}`, 'error')
+        }
         else notify(`全部同步完成：共新拉取 ${fetched} 封邮件`)
       }
       await refreshData()
@@ -338,7 +343,7 @@ export default function App() {
     } finally {
       setSyncing(false)
     }
-  }, [notify, notifyError, refreshData, selectedAccountId])
+  }, [accounts, notify, notifyError, refreshData, selectedAccountId])
 
   const handleBatchTriage = useCallback(async () => {
     setTriaging(true)
@@ -411,7 +416,7 @@ export default function App() {
   const handleSeedDemo = useCallback(async () => {
     try {
       const res = await window.mailAgent.accounts.seedDemo()
-      notify(`已载入 ${res.count} 封演示邮件，可以直接体验 AI 管理与 MCP 接口`)
+      notify(`已载入 ${res.count} 封演示邮件，可以查看示例摘要并通过 MCP 查信`)
       await refreshData()
     } catch (err) {
       notifyError(err)
@@ -420,11 +425,18 @@ export default function App() {
 
   const handleSaveAccount = useCallback(
     async (input: AccountInput) => {
+      const firstMailbox = !input.id && !accounts.some((account) => account.imapHost !== 'imap.demo.local')
       const saved = await window.mailAgent.accounts.save(input)
       await refreshData()
+      if (firstMailbox) {
+        const aiConfig = await window.mailAgent.ai.getConfig().catch(() => null)
+        if (aiConfig && !aiConfig.hasApiKey && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(aiConfig.baseUrl)) {
+          setSettingsModal({ open: true, tab: 'ai' })
+        }
+      }
       return saved
     },
-    [refreshData]
+    [accounts, refreshData]
   )
 
   const handleDeleteAccount = useCallback(
@@ -478,6 +490,18 @@ export default function App() {
         }
         onAddAccount={() => setAccountModal({ open: true })}
         onEditAccount={(account) => setAccountModal({ open: true, account })}
+        onRetrySync={async (account) => {
+          setSyncing(true)
+          try {
+            const result = await window.mailAgent.mail.syncAccount(account.id, true)
+            if (result.error) notify(humanizeError(result.error), 'error')
+            else notify(`重试完成：新拉取 ${result.fetched} 封邮件`)
+          } catch (err) {
+            notifyError(err)
+          } finally {
+            setSyncing(false)
+          }
+        }}
         onDeleteAccount={handleDeleteAccount}
         onOpenSettings={(tab = 'ai') => setSettingsModal({ open: true, tab })}
         onOpenChat={() => setShowChat(true)}
@@ -511,11 +535,14 @@ export default function App() {
         hasAccounts={accounts.length > 0}
         onAddAccount={() => setAccountModal({ open: true })}
         onSeedDemo={handleSeedDemo}
+        onSetupAi={() => setSettingsModal({ open: true, tab: 'ai' })}
         total={total}
         hasMore={hasMore}
         loadingMore={loadingMore}
         onLoadMore={loadMore}
-        onBackfill={accounts.length > 0 ? handleBackfill : undefined}
+        onBackfill={accounts.some((account) =>
+          account.imapHost !== 'imap.demo.local' && (!selectedAccountId || account.id === selectedAccountId)
+        ) ? handleBackfill : undefined}
         backfilling={backfilling}
       />
 
@@ -633,10 +660,7 @@ export default function App() {
         <AccountModal
           account={accountModal.account}
           onClose={() => setAccountModal({ open: false })}
-          onSaved={async (input) => {
-            await handleSaveAccount(input)
-            await refreshData()
-          }}
+          onSaved={handleSaveAccount}
           onDeleted={handleDeleteAccount}
           notify={notify}
         />
@@ -663,6 +687,7 @@ export default function App() {
       {settingsModal.open && (
         <SettingsModal
           initialTab={settingsModal.tab}
+          onSeedDemo={handleSeedDemo}
           onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
           onMcpUpdated={(status) => setMcpStatus(status)}
           notify={notify}

@@ -24,6 +24,7 @@ interface EmailListProps {
   hasAccounts: boolean
   onAddAccount: () => void
   onSeedDemo: () => void
+  onSetupAi: () => void
   total: number
   hasMore: boolean
   loadingMore: boolean
@@ -62,6 +63,7 @@ export const EmailList: React.FC<EmailListProps> = ({
   hasAccounts,
   onAddAccount,
   onSeedDemo,
+  onSetupAi,
   total,
   hasMore,
   loadingMore,
@@ -125,7 +127,7 @@ export const EmailList: React.FC<EmailListProps> = ({
             <img src={appIcon} alt="喵邮" className="w-16 h-16 mx-auto drop-shadow-sm" draggable={false} />
             <p className="text-[15px] font-semibold">欢迎使用喵邮</p>
             <p className="text-[12px] text-[var(--label-secondary)] leading-relaxed">
-              支持 QQ、163、Gmail、Outlook、企业邮或任意 IMAP/SMTP，密码加密存于本机钥匙串。
+              支持 QQ、163、Gmail 及兼容的 IMAP/SMTP 邮箱，凭据加密存储在本机。
             </p>
             <div className="flex flex-col gap-2 pt-2">
               <button
@@ -138,7 +140,10 @@ export const EmailList: React.FC<EmailListProps> = ({
                 onClick={onSeedDemo}
                 className="w-full py-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10 text-[12px] font-medium transition-colors"
               >
-                载入演示收件箱（快速体验 AI 与 MCP）
+                载入演示收件箱
+              </button>
+              <button onClick={onSetupAi} className="py-1 text-[12px] text-[var(--tint-text)] hover:underline">
+                配置 AI API（可选）
               </button>
             </div>
           </div>
@@ -176,7 +181,18 @@ export const EmailList: React.FC<EmailListProps> = ({
             </div>
           )
         ) : emails.length === 0 ? (
-          <div className="p-8 text-center text-[12px] text-[var(--label-secondary)]">当前视图暂无邮件</div>
+          <div className="p-8 text-center text-[12px] text-[var(--label-secondary)] space-y-2">
+            <p>{search.trim() ? '已同步的邮件中没有找到匹配结果' : '当前视图暂无邮件'}</p>
+            {search.trim() && onBackfill && (
+              <button
+                onClick={onBackfill}
+                disabled={backfilling}
+                className="text-[var(--tint-text)] hover:underline disabled:opacity-50"
+              >
+                {backfilling ? '正在载入…' : '载入更早的邮件并重新搜索'}
+              </button>
+            )}
+          </div>
         ) : (
           <>
             <div className="divide-y divide-[var(--separator)]">

@@ -73,6 +73,7 @@ export class LocalMcpService {
       endpointUrl: `http://127.0.0.1:${port}/mcp`,
       token: config.token,
       allowSendEmail: config.allowSendEmail,
+      readOnly: config.readOnly,
       bridgeScriptPath: this.getBridgeScriptPath(),
       recentLogs: this.recentLogs,
       lastError: this.lastError
@@ -83,25 +84,27 @@ export class LocalMcpService {
     return this.lastError
   }
 
-  private createMcpServer(): McpServer {
+  private createMcpServer(readOnly: boolean): McpServer {
     const mcp = new McpServer({
       name: 'miaomail-local',
       version: '0.1.0'
     })
 
-    mcp.tool(
-      'list_accounts',
-      'List all email accounts configured in 喵邮 (MiaoMail) along with folder counts.',
-      {},
-      async () => {
-        const accounts = this.db.listAccounts()
-        const counts = this.db.getFolderCounts()
-        this.recordLog('list_accounts', `返回 ${accounts.length} 个邮箱账号`)
-        return {
-          content: [{ type: 'text', text: JSON.stringify({ accounts, counts }, null, 2) }]
+    if (!readOnly) {
+      mcp.tool(
+        'list_accounts',
+        'List all email accounts configured in 喵邮 (MiaoMail) along with folder counts.',
+        {},
+        async () => {
+          const accounts = this.db.listAccounts()
+          const counts = this.db.getFolderCounts()
+          this.recordLog('list_accounts', `返回 ${accounts.length} 个邮箱账号`)
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ accounts, counts }, null, 2) }]
+          }
         }
-      }
-    )
+      )
+    }
 
     mcp.tool(
       'search_emails',
@@ -156,7 +159,13 @@ export class LocalMcpService {
           content: [
             {
               type: 'text',
-              text: JSON.stringify({ total: result.total, offset: args.offset, hasMore: result.hasMore, emails: slim }, null, 2)
+              text: JSON.stringify({
+              total: result.total,
+              offset: args.offset,
+              hasMore: result.hasMore,
+              emails: slim,
+              searchScope: 'Locally synced mail only. Older messages may need to be loaded in MiaoMail before searching.'
+            }, null, 2)
             }
           ]
         }
@@ -259,6 +268,8 @@ export class LocalMcpService {
         }
       }
     )
+
+    if (readOnly) return mcp
 
     mcp.tool(
       'create_draft',
@@ -429,6 +440,7 @@ export class LocalMcpService {
       enabled: input.enabled ?? previous.enabled,
       port: input.port ?? previous.port,
       token: input.token ?? previous.token,
+      readOnly: input.readOnly ?? previous.readOnly,
       allowSendEmail: input.allowSendEmail ?? previous.allowSendEmail
     }
 
@@ -550,7 +562,7 @@ export class LocalMcpService {
           const rawBody = Buffer.concat(chunks).toString('utf8')
           const parsedBody = rawBody ? JSON.parse(rawBody) : undefined
 
-          const mcpServer = this.createMcpServer()
+          const mcpServer = this.createMcpServer(this.db.getMcpConfig().readOnly)
           const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: undefined
           })

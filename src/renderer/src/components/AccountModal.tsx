@@ -23,7 +23,7 @@ import appIcon from '../assets/icon.png'
 interface AccountModalProps {
   account?: Account
   onClose: () => void
-  onSaved: (input: AccountInput) => Promise<unknown>
+  onSaved: (input: AccountInput) => Promise<Account>
   onDeleted: (account: Account) => Promise<void>
   notify: (text: string, tone?: 'info' | 'error') => void
 }
@@ -182,10 +182,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({ account, onClose, on
     try {
       const saved = await onSaved(buildInput())
       notify(editing ? '账号已更新' : '账号已添加，正在同步邮件…')
-      if (!editing) {
-        const id = (saved as { id?: string } | undefined)?.id
-        if (id) void window.mailAgent.mail.syncAccount(id).catch(() => {})
-      }
+      if (!editing) void window.mailAgent.mail.syncAccount(saved.id).catch(() => {})
+
       onClose()
     } catch (err) {
       setFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
