@@ -63,7 +63,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [aiTesting, setAiTesting] = useState(false)
   const [aiFeedback, setAiFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
-  const [providerChanged, setProviderChanged] = useState(false)
+  const [savedAiEndpoint, setSavedAiEndpoint] = useState<{
+    provider: AiConfig['provider']
+    baseUrl: string
+  } | null>(null)
+  const providerChanged = Boolean(
+    aiCfg?.hasApiKey &&
+      savedAiEndpoint &&
+      (aiCfg.provider !== savedAiEndpoint.provider ||
+        aiCfg.baseUrl.trim() !== savedAiEndpoint.baseUrl.trim())
+  )
   const activeAiPreset = aiCfg && AI_PROVIDER_PRESETS.find(
     (preset) => preset.provider === aiCfg.provider && preset.baseUrl === aiCfg.baseUrl.trim()
   )
@@ -107,7 +116,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [icloudSummary, setIcloudSummary] = useState<string | null>(null)
 
   useEffect(() => {
-    window.mailAgent.ai.getConfig().then((c) => setAiCfg(c)).catch(notifyError)
+    window.mailAgent.ai
+      .getConfig()
+      .then((c) => {
+        setAiCfg(c)
+        setSavedAiEndpoint({ provider: c.provider, baseUrl: c.baseUrl })
+      })
+      .catch(notifyError)
     window.mailAgent.rules.list().then((r) => setRules(r)).catch(notifyError)
     window.mailAgent.prefs.get().then((p) => setPrefs(p)).catch(notifyError)
     window.mailAgent.icloud.status().then((s) => setIcloud(s)).catch(notifyError)
@@ -314,7 +329,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const preset = AI_PROVIDER_PRESETS.find((item) => item.id === presetId)
     if (!preset || !aiCfg) return
     if (preset.provider !== aiCfg.provider || preset.baseUrl !== aiCfg.baseUrl) {
-      setProviderChanged(Boolean(aiCfg.hasApiKey) || providerChanged)
       setApiKeyInput('')
       setAiFeedback(null)
     }
@@ -339,8 +353,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         apiKey: apiKeyInput.trim() || undefined
       })
       setAiCfg(saved)
+      setSavedAiEndpoint({ provider: saved.provider, baseUrl: saved.baseUrl })
       setApiKeyInput('')
-      setProviderChanged(false)
       setAiFeedback({ ok: true, msg: 'AI 配置已保存。' })
     } catch (err) {
       setAiFeedback({ ok: false, msg: err instanceof Error ? err.message : String(err) })
@@ -783,7 +797,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => {
                       const next = e.target.value as AiConfig['provider']
                       if (next !== aiCfg.provider) {
-                        setProviderChanged(Boolean(aiCfg.hasApiKey) || providerChanged)
                         setApiKeyInput('')
                         setAiFeedback(null)
                       }
@@ -803,7 +816,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={aiCfg.baseUrl}
                     onChange={(e) => {
                       if (e.target.value !== aiCfg.baseUrl) {
-                        setProviderChanged(Boolean(aiCfg.hasApiKey) || providerChanged)
                         setApiKeyInput('')
                         setAiFeedback(null)
                       }

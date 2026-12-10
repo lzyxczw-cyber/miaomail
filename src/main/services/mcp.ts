@@ -90,21 +90,19 @@ export class LocalMcpService {
       version: '0.1.0'
     })
 
-    if (!readOnly) {
-      mcp.tool(
-        'list_accounts',
-        'List all email accounts configured in 喵邮 (MiaoMail) along with folder counts.',
-        {},
-        async () => {
-          const accounts = this.db.listAccounts()
-          const counts = this.db.getFolderCounts()
-          this.recordLog('list_accounts', `返回 ${accounts.length} 个邮箱账号`)
-          return {
-            content: [{ type: 'text', text: JSON.stringify({ accounts, counts }, null, 2) }]
-          }
+    mcp.tool(
+      'list_accounts',
+      'List all email accounts configured in 喵邮 (MiaoMail) along with folder counts.',
+      {},
+      async () => {
+        const accounts = this.db.listAccounts()
+        const counts = this.db.getFolderCounts()
+        this.recordLog('list_accounts', `返回 ${accounts.length} 个邮箱账号`)
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ accounts, counts }, null, 2) }]
         }
-      )
-    }
+      }
+    )
 
     mcp.tool(
       'search_emails',
