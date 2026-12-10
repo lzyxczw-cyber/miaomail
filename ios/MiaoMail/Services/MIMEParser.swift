@@ -13,9 +13,10 @@ enum MIMEParser {
         var textBody: String
         var htmlBody: String
         var snippet: String
+        var attachments: [MailAttachment]
     }
 
-    static func parse(rawData: Data, fallbackUID: Int) -> ParsedEmail {
+    static func parse(rawData: Data, fallbackUID: Int, folder: String = "") -> ParsedEmail {
         let rawText = String(data: rawData, encoding: .utf8)
             ?? String(data: rawData, encoding: .isoLatin1)
             ?? ""
@@ -42,12 +43,15 @@ enum MIMEParser {
 
         var textParts: [String] = []
         var htmlParts: [String] = []
+        var attachments: [MailAttachment] = []
         extractBodyParts(
             body: bodySection,
             contentType: contentType,
             transferEncoding: transferEncoding,
+            disposition: headers["content-disposition"],
             textParts: &textParts,
-            htmlParts: &htmlParts
+            htmlParts: &htmlParts,
+            attachments: &attachments
         )
 
         let htmlBody = htmlParts.joined(separator: "\n")
@@ -64,7 +68,7 @@ enum MIMEParser {
         )
 
         return ParsedEmail(
-            messageId: messageId.isEmpty ? "uid-\(fallbackUID)-\(subject.hashValue)" : messageId,
+            messageId: messageId.isEmpty ? Self.fallbackMessageId(folder: folder, uid: fallbackUID) : messageId,
             inReplyTo: (inReplyTo?.isEmpty == false) ? inReplyTo : nil,
             fromName: parsedFrom.name,
             fromAddress: parsedFrom.address,
@@ -74,8 +78,17 @@ enum MIMEParser {
             dateISO: dateISO,
             textBody: textBody,
             htmlBody: htmlBody,
-            snippet: snippet
+            snippet: snippet,
+            attachments: attachments
         )
+    }
+
+    /// Deterministic stand-in for messages that carry no Message-ID header.
+    /// Swift's String.hashValue is seeded per process, so using it here made iCloud
+    /// sync keys (and therefore AI triage merging) unstable across launches.
+    static func fallbackMessageId(folder: String, uid: Int) -> String {
+        let safeFolder = folder.isEmpty ? "mail" : folder.lowercased()
+        return "<uid-" + safeFolder + "-" + String(uid) + "@miaomail.local>"
     }
 
     static func htmlToPlainText(_ html: String) -> String {
@@ -141,8 +154,10 @@ enum MIMEParser {
         body: String,
         contentType: String,
         transferEncoding: String,
+        disposition: String?,
         textParts: inout [String],
-        htmlParts: inout [String]
+        htmlParts: inout [String],
+        attachments: inout [MailAttachment]
     ) {
         let lowerCT = contentType.lowercased()
         if lowerCT.contains("multipart/"), let boundary = extractBoundary(from: contentType) {
@@ -160,20 +175,82 @@ enum MIMEParser {
                     body: partBody,
                     contentType: partCT,
                     transferEncoding: partEncoding,
+                    disposition: partHeaders["content-disposition"],
                     textParts: &textParts,
-                    htmlParts: &htmlParts
+                    htmlParts: &htmlParts,
+                    attachments: &attachments
                 )
             }
             return
         }
 
         let charset = extractCharset(from: contentType)
+        let lowerDisposition = (disposition ?? "").lowercased()
+
+        // Anything explicitly marked as an attachment (or carrying a filename) is kept
+        // out of the body so it cannot pollute the preview, the search index or the AI prompt.
+        let filename = attachmentFilename(disposition: disposition, contentType: contentType)
+        if lowerDisposition.contains("attachment") || (filename != nil && lowerDisposition != "inline") {
+            let decodedData = decodedAttachmentData(body, encoding: transferEncoding)
+            attachments.append(
+                MailAttachment(
+                    name: filename ?? "附件",
+                    mimeType: mimeTypeOnly(contentType),
+                    sizeBytes: decodedData?.count ?? body.utf8.count
+                )
+            )
+            return
+        }
+
         let decoded = decodeBodyPayload(body, encoding: transferEncoding, charset: charset)
         if lowerCT.contains("text/html") {
             htmlParts.append(decoded)
-        } else if lowerCT.contains("text/plain") || !lowerCT.contains("application/") && !lowerCT.contains("image/") {
+        } else if lowerCT.contains("text/plain") {
             textParts.append(decoded)
+        } else if !lowerCT.contains("application/") && !lowerCT.contains("image/") && !lowerCT.contains("audio/") && !lowerCT.contains("video/") {
+            // text/calendar, message/rfc822 and friends: keep out of the body when they
+            // look like a machine-readable payload rather than prose.
+            if !lowerCT.contains("calendar") && !lowerCT.contains("rfc822") {
+                textParts.append(decoded)
+            } else {
+                attachments.append(
+                    MailAttachment(name: filename ?? mimeTypeOnly(contentType), mimeType: mimeTypeOnly(contentType), sizeBytes: body.utf8.count)
+                )
+            }
+        } else {
+            attachments.append(
+                MailAttachment(name: filename ?? mimeTypeOnly(contentType), mimeType: mimeTypeOnly(contentType), sizeBytes: body.utf8.count)
+            )
         }
+    }
+
+    private static func mimeTypeOnly(_ contentType: String) -> String {
+        let trimmed = contentType.split(separator: ";").first.map(String.init) ?? contentType
+        return trimmed.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func attachmentFilename(disposition: String?, contentType: String) -> String? {
+        for source in [disposition ?? "", contentType] {
+            for key in ["filename=", "name="] {
+                guard let range = source.range(of: key, options: .caseInsensitive) else { continue }
+                var value = String(source[range.upperBound...])
+                value = value.split(separator: ";").first.map(String.init) ?? value
+                value = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                if !value.isEmpty { return value }
+            }
+        }
+        return nil
+    }
+
+    private static func decodedAttachmentData(_ raw: String, encoding: String) -> Data? {
+        if encoding.contains("base64") {
+            let cleaned = raw.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+            return Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters)
+        }
+        if encoding.contains("quoted-printable") {
+            return decodeQuotedPrintableData(raw)
+        }
+        return raw.data(using: .utf8)
     }
 
     private static func extractBoundary(from contentType: String) -> String? {
@@ -318,27 +395,58 @@ enum MIMEParser {
 
     private static func parseDateISO(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // No Date header at all: the message just arrived, so "now" is the best guess.
         guard !trimmed.isEmpty else { return DateFormatting.nowISO() }
-        let cleaned = trimmed.replacingOccurrences(
+        var cleaned = trimmed.replacingOccurrences(
             of: "\\s*\\([^)]*\\)\\s*$",
             with: "",
             options: .regularExpression
         )
-        let formats = [
+        // "GMT+0800" / "UTC+8" style zones are not understood by DateFormatter's Z token.
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)\\b(GMT|UTC)\\s*([+-])(\\d{1,2})(?::?(\\d{2}))?",
+            with: "$2$3$4",
+            options: .regularExpression
+        )
+        cleaned = cleaned.replacingOccurrences(of: " GMT", with: " +0000")
+        cleaned = cleaned.replacingOccurrences(of: " UTC", with: " +0000")
+
+        let isoParsers = [DateFormatting.isoParserFractional, DateFormatting.isoParserStandard]
+        for parser in isoParsers {
+            if let date = parser.date(from: cleaned) {
+                return DateFormatting.isoString(from: date)
+            }
+        }
+
+        // DateFormatter is lenient about "yyyy", so a two digit year ("5 Dec 23")
+        // would be read as year 23. Try both families and reject implausible years.
+        let shortFormats = [
+            "EEE, d MMM yy HH:mm:ss Z",
+            "d MMM yy HH:mm:ss Z",
+            "EEE, d MMM yy HH:mm Z",
+            "d MMM yy HH:mm Z"
+        ]
+        let longFormats = [
             "EEE, d MMM yyyy HH:mm:ss Z",
             "d MMM yyyy HH:mm:ss Z",
             "EEE, d MMM yyyy HH:mm Z",
             "d MMM yyyy HH:mm Z",
-            "EEE, dd MMM yyyy HH:mm:ss zzz"
+            "EEE, d MMM yyyy HH:mm:ss zzz",
+            "d MMM yyyy HH:mm:ss zzz"
         ]
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        for fmt in formats {
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for fmt in shortFormats + longFormats {
             formatter.dateFormat = fmt
             if let date = formatter.date(from: cleaned) {
-                return DateFormatting.isoString(from: date)
+                let year = Calendar.current.component(.year, from: date)
+                if year >= 1970 {
+                    return DateFormatting.isoString(from: date)
+                }
             }
         }
-        return DateFormatting.nowISO()
+        // Unknown format: keep it unknown instead of pretending the mail just arrived.
+        return ""
     }
 }

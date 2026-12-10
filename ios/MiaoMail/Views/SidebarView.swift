@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @EnvironmentObject private var appState: AppState
+    @State private var pendingDelete: Account?
 
     private let primaryFolders: [MailFolderFilter] = [
         .inbox, .unread, .starred, .needsReply, .sent, .archive, .spam, .trash
@@ -53,7 +54,7 @@ struct SidebarView: View {
             }
 
             Section {
-                if appState.accounts.isEmpty {
+                if appState.activeAccounts.isEmpty {
                     Button {
                         appState.showNewAccountSheet = true
                     } label: {
@@ -65,7 +66,7 @@ struct SidebarView: View {
                         Label("载入演示收件箱", systemImage: "sparkles")
                     }
                 } else {
-                    ForEach(appState.accounts) { account in
+                    ForEach(appState.activeAccounts) { account in
                         NavigationLink(value: SidebarDestination.account(account.id)) {
                             HStack(spacing: 10) {
                                 Circle()
@@ -109,7 +110,7 @@ struct SidebarView: View {
                                 }
                             }
                             Button(role: .destructive) {
-                                appState.deleteAccount(account)
+                                pendingDelete = account
                             } label: {
                                 Label("删除账号", systemImage: "trash")
                             }
@@ -120,12 +121,32 @@ struct SidebarView: View {
                     } label: {
                         Label("添加邮箱", systemImage: "plus")
                     }
+                    .confirmationDialog(
+                        "删除账号 \(pendingDelete?.email ?? "")？",
+                        isPresented: Binding(
+                            get: { pendingDelete != nil },
+                            set: { if !$0 { pendingDelete = nil } }
+                        ),
+                        titleVisibility: .visible
+                    ) {
+                        Button("删除账号及其本地邮件", role: .destructive) {
+                            if let account = pendingDelete {
+                                appState.deleteAccount(account)
+                            }
+                            pendingDelete = nil
+                        }
+                        Button("取消", role: .cancel) { pendingDelete = nil }
+                    } message: {
+                        Text("授权码会从钥匙串中删除，该账号在本机缓存的邮件也会一并清除，此操作不可撤销。")
+                    }
                 }
             } header: {
                 Text("邮箱账号")
             }
         }
         .listStyle(.insetGrouped)
+        // Keeps the last rows tappable under the floating 同步/写邮件 bar.
+        .contentMargins(.bottom, 72, for: .scrollContent)
         .navigationTitle("喵邮")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -160,7 +181,7 @@ struct SidebarView: View {
                     } label: {
                         Label("写邮件", systemImage: "square.and.pencil")
                     }
-                    .disabled(appState.accounts.isEmpty)
+                    .disabled(appState.activeAccounts.isEmpty)
                 }
             }
         }

@@ -13,6 +13,12 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     private let store = LocalStore()
 
     @Published var accounts: [Account] = []
+
+    /// Accounts shown in the UI. Deleted accounts stay in "accounts" as tombstones so
+    /// iCloud sync can propagate the deletion instead of resurrecting them.
+    var activeAccounts: [Account] {
+        accounts.filter { $0.deletedAt == nil }
+    }
     @Published var emails: [EmailMessage] = []
     @Published var rules: [AiRule] = []
     @Published var aiConfig: AiConfig = .default
@@ -308,7 +314,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         showToast("已载入 \(demoMails.count) 封演示邮件，可直接体验 AI 摘要与翻译")
     }
 
-    func saveAccount(_ input: AccountInput) async -> Account? {
+    func saveAccount(_ input: AccountInput) async -> (account: Account?, error: String?) {
         let now = DateFormatting.nowISO()
         let isEditing = input.id != nil
         let targetId = input.id ?? UUID().uuidString
@@ -325,8 +331,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 try KeychainService.saveSecret(cleanPassword, forKey: KeychainService.accountPasswordKey(accountId: targetId))
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
-            return nil
+            return (nil, "无法把授权码写入 iOS 钥匙串：" + error.localizedDescription)
         }
 
         let hasStoredSecret = !cleanPassword.isEmpty
@@ -357,6 +362,9 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
         if let idx = accounts.firstIndex(where: { $0.id == targetId }) {
             accounts[idx] = account
+        } else if let idx = accounts.firstIndex(where: { $0.deletedAt != nil && $0.email.caseInsensitiveCompare(account.email) == .orderedSame }) {
+            // Re-adding an address that was previously deleted revives the tombstone.
+            accounts[idx] = account
         } else {
             accounts.append(account)
         }
@@ -369,12 +377,18 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         } else {
             showToast("账号已更新")
         }
-        return account
+        return (account, nil)
     }
 
     func deleteAccount(_ account: Account) {
         KeychainService.deleteSecret(forKey: KeychainService.accountPasswordKey(accountId: account.id))
-        accounts.removeAll { $0.id == account.id }
+        if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
+            // Keep a tombstone (deletedAt) so iCloud sync propagates the deletion instead
+            // of re-adding the account on the next merge.
+            accounts[idx].deletedAt = DateFormatting.nowISO()
+            accounts[idx].updatedAt = accounts[idx].deletedAt ?? DateFormatting.nowISO()
+            accounts[idx].hasPassword = false
+        }
         emails.removeAll { $0.accountId == account.id }
         if selectedAccountId == account.id { selectedAccountId = nil }
         if let selId = selectedEmailId, !emails.contains(where: { $0.id == selId }) {
@@ -390,31 +404,60 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func syncAllAccounts() async {
         guard !isSyncing else { return }
-        let realAccounts = accounts.filter { !$0.isDemo }
+        let realAccounts = activeAccounts.filter { !$0.isDemo }
         if realAccounts.isEmpty {
-            showToast(accounts.isEmpty ? "请先添加邮箱或载入演示收件箱" : "演示收件箱无需网络同步")
+            showToast(activeAccounts.isEmpty ? "请先添加邮箱或载入演示收件箱" : "演示收件箱无需网络同步")
             return
         }
         isSyncing = true
         defer { isSyncing = false }
 
         var totalFetched = 0
-        var lastErr: String?
+        var succeeded = 0
+        var failures: [(email: String, reason: String)] = []
+        var missingAuth: [String] = []
+
         for acc in realAccounts {
-            let fetched = await syncSingleInternal(accountId: acc.id)
-            totalFetched += fetched.count
-            if let err = fetched.error { lastErr = err }
+            // Do not treat "no app password saved yet" as a sync failure: those accounts
+            // are listed separately so one broken account cannot mask the others' result.
+            guard acc.hasPassword else {
+                missingAuth.append(acc.email)
+                continue
+            }
+            let result = await syncSingleInternal(accountId: acc.id)
+            totalFetched += result.count
+            if let err = result.error {
+                failures.append((acc.email, err))
+            } else {
+                succeeded += 1
+            }
         }
         refreshNotificationBadge()
-        if let lastErr {
-            showToast(lastErr, isError: true)
-        } else {
-            showToast("同步完成：新拉取 \(totalFetched) 封邮件")
+
+        if succeeded == 0 && failures.isEmpty && !missingAuth.isEmpty {
+            showToast("有 " + String(missingAuth.count) + " 个账号缺少授权码，请编辑账号补充后再同步", isError: true)
+            return
         }
+        if failures.isEmpty && missingAuth.isEmpty {
+            showToast("同步完成：新拉取 " + String(totalFetched) + " 封邮件")
+            return
+        }
+
+        var parts: [String] = []
+        if succeeded > 0 {
+            parts.append("已同步 " + String(succeeded) + " 个账号、新拉取 " + String(totalFetched) + " 封")
+        }
+        if let firstFailure = failures.first {
+            parts.append(String(failures.count) + " 个账号同步失败：" + firstFailure.reason)
+        }
+        if !missingAuth.isEmpty {
+            parts.append(String(missingAuth.count) + " 个账号缺少授权码")
+        }
+        showToast(parts.joined(separator: "；"), isError: !failures.isEmpty)
     }
 
     func syncAccount(id: String) async {
-        guard let account = accounts.first(where: { $0.id == id }) else { return }
+        guard let account = activeAccounts.first(where: { $0.id == id }) else { return }
         if account.isDemo {
             showToast("演示收件箱无需网络同步")
             return
@@ -455,16 +498,25 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 password: password,
                 existingEmails: emails
             )
-            emails = outcome.emails
+
+            // Merge into the *current* array instead of overwriting it: the user may have
+            // starred / archived / deleted / sent mail while this request was in flight.
+            emails = IMAPClient.mergeEmails(
+                current: emails,
+                newEmails: outcome.newEmails,
+                resetFolders: outcome.resetFolders,
+                accountId: account.id
+            )
             store.saveEmails(emails)
 
-            let now = DateFormatting.nowISO()
-            accounts[accIdx].lastSyncAt = now
-            accounts[accIdx].lastError = outcome.lastError
-            accounts[accIdx].syncStatus = outcome.failedFolders.isEmpty
-                ? .idle
-                : (outcome.failedFolders.contains("INBOX") ? .error : .partial)
-            store.saveAccounts(accounts)
+            if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
+                accounts[idx].lastSyncAt = DateFormatting.nowISO()
+                accounts[idx].lastError = outcome.lastError
+                accounts[idx].syncStatus = outcome.failedFolders.isEmpty
+                    ? .idle
+                    : (outcome.failedFolders.contains("INBOX") ? .error : .partial)
+                store.saveAccounts(accounts)
+            }
 
             if aiConfig.autoTriageOnSync && !outcome.newEmails.isEmpty && canUseAi {
                 for mail in outcome.newEmails.prefix(aiConfig.maxEmailsPerSync) where !mail.isSpam {
@@ -483,9 +535,11 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
             return (outcome.newEmails.count, outcome.lastError)
         } catch {
-            accounts[accIdx].syncStatus = .error
-            accounts[accIdx].lastError = error.localizedDescription
-            store.saveAccounts(accounts)
+            if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
+                accounts[idx].syncStatus = .error
+                accounts[idx].lastError = error.localizedDescription
+                store.saveAccounts(accounts)
+            }
             return (0, error.localizedDescription)
         }
     }
@@ -505,6 +559,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         isDeleted: Bool? = nil
     ) {
         guard let idx = emails.firstIndex(where: { $0.id == email.id }) else { return }
+        let wasArchived = emails[idx].isArchived
+        let wasDeleted = emails[idx].isDeleted
         if let isRead { emails[idx].isRead = isRead }
         if let isStarred { emails[idx].isStarred = isStarred }
         if let isArchived {
@@ -512,6 +568,12 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             emails[idx].triageUpdatedAt = DateFormatting.nowISO()
         }
         if let isDeleted { emails[idx].isDeleted = isDeleted }
+
+        // Archive / delete must also happen on the server, otherwise the message
+        // reappears on the next sync (and stays visible in webmail).
+        var moveTarget: String?
+        if isDeleted == true && !wasDeleted { moveTarget = "Trash" }
+        if isArchived == true && !wasArchived && moveTarget == nil { moveTarget = "Archive" }
 
         let updated = emails[idx]
         store.saveEmails(emails)
@@ -525,10 +587,55 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 try? await IMAPClient.pushFlags(account: account, password: pwd, email: updated)
             }
         }
+
+        if let target = moveTarget,
+           let account = accounts.first(where: { $0.id == updated.accountId }),
+           !account.isDemo,
+           let pwd = KeychainService.loadSecret(forKey: KeychainService.accountPasswordKey(accountId: account.id)) {
+            Task {
+                let moved = (try? await IMAPClient.moveMessage(
+                    account: account,
+                    password: pwd,
+                    email: updated,
+                    toAppFolder: target
+                )) ?? false
+                if !moved {
+                    let label = (target == "Trash") ? "移入回收站" : "归档"
+                    self.showToast("已在本地" + label + "，但服务器上没有对应文件夹，未能同步", isError: true)
+                }
+            }
+        }
     }
 
     func restoreFromSpam(_ email: EmailMessage) {
         guard let idx = emails.firstIndex(where: { $0.id == email.id }) else { return }
+        let account = accounts.first(where: { $0.id == email.accountId })
+
+        if let account, !account.isDemo,
+           let pwd = KeychainService.loadSecret(forKey: KeychainService.accountPasswordKey(accountId: account.id)) {
+            // A server-side move assigns a brand new UID, so drop the local copy and let
+            // the next sync re-fetch it from INBOX instead of rewriting folder+UID.
+            emails.remove(at: idx)
+            if selectedEmailId == email.id { selectedEmailId = nil }
+            store.saveEmails(emails)
+            refreshNotificationBadge()
+            Task {
+                let moved = (try? await IMAPClient.moveMessage(
+                    account: account,
+                    password: pwd,
+                    email: email,
+                    toAppFolder: "INBOX"
+                )) ?? false
+                if moved {
+                    showToast("已恢复到收件箱")
+                    await syncAccount(id: account.id)
+                } else {
+                    showToast("恢复失败：服务器上无法移动该邮件", isError: true)
+                }
+            }
+            return
+        }
+
         emails[idx].spamReason = ""
         emails[idx].isArchived = false
         emails[idx].folder = "INBOX"
@@ -591,7 +698,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             throw SMTPError.message("该邮箱尚未保存授权码，请先编辑账号补充授权码")
         }
 
-        let msgId = try await SMTPClient.sendEmail(
+        let sent = try await SMTPClient.sendEmail(
             account: account,
             password: password,
             to: to,
@@ -600,6 +707,13 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             body: body,
             inReplyTo: inReplyTo
         )
+        let msgId = sent.messageId
+
+        // Keep a copy in the server's Sent mailbox so the message survives a reinstall.
+        Task {
+            try? await IMAPClient.appendToSent(account: account, password: password, rawMessage: sent.rawMessage)
+        }
+
         let sentRecord = EmailMessage(
             id: "sent-\(UUID().uuidString)",
             accountId: account.id,
@@ -616,6 +730,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             snippet: String(body.prefix(150)),
             textBody: body,
             htmlBody: "",
+            attachments: nil,
             date: DateFormatting.nowISO(),
             isRead: true,
             isStarred: false,
