@@ -3,7 +3,10 @@ import Foundation
 final class LocalStore {
     private let baseDir: URL
     private let encoder: JSONEncoder
+    private let compactEncoder: JSONEncoder
     private let decoder: JSONDecoder
+    private let ioQueue = DispatchQueue(label: "com.miaomail.localstore", qos: .utility)
+    private var pendingEmailSave: DispatchWorkItem?
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -13,6 +16,7 @@ final class LocalStore {
 
         self.encoder = JSONEncoder()
         self.encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        self.compactEncoder = JSONEncoder()
         self.decoder = JSONDecoder()
     }
 
@@ -34,10 +38,13 @@ final class LocalStore {
         return defaultValue
     }
 
-    private func save<T: Encodable>(_ value: T, to name: String) {
+    private func saveAsync<T: Encodable>(_ value: T, to name: String, compact: Bool = false) {
         let url = fileURL(name)
-        guard let data = try? encoder.encode(value) else { return }
-        try? data.write(to: url, options: .atomic)
+        let enc = compact ? compactEncoder : encoder
+        ioQueue.async {
+            guard let data = try? enc.encode(value) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     func loadAccounts() -> [Account] {
@@ -45,7 +52,7 @@ final class LocalStore {
     }
 
     func saveAccounts(_ accounts: [Account]) {
-        save(accounts, to: "accounts.json")
+        saveAsync(accounts, to: "accounts.json")
     }
 
     func loadEmails() -> [EmailMessage] {
@@ -53,7 +60,18 @@ final class LocalStore {
     }
 
     func saveEmails(_ emails: [EmailMessage]) {
-        save(emails, to: "emails.json")
+        let url = fileURL("emails.json")
+        let enc = compactEncoder
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.pendingEmailSave?.cancel()
+            let item = DispatchWorkItem {
+                guard let data = try? enc.encode(emails) else { return }
+                try? data.write(to: url, options: .atomic)
+            }
+            self.pendingEmailSave = item
+            self.ioQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
+        }
     }
 
     func loadRules() -> [AiRule] {
@@ -61,7 +79,7 @@ final class LocalStore {
     }
 
     func saveRules(_ rules: [AiRule]) {
-        save(rules, to: "rules.json")
+        saveAsync(rules, to: "rules.json")
     }
 
     func loadAiConfig() -> AiConfig {
@@ -69,7 +87,7 @@ final class LocalStore {
     }
 
     func saveAiConfig(_ config: AiConfig) {
-        save(config, to: "ai-config.json")
+        saveAsync(config, to: "ai-config.json")
     }
 
     func loadPreferences() -> AppPreferences {
@@ -77,7 +95,7 @@ final class LocalStore {
     }
 
     func savePreferences(_ prefs: AppPreferences) {
-        save(prefs, to: "preferences.json")
+        saveAsync(prefs, to: "preferences.json")
     }
 
     func loadICloudConfig() -> ICloudSyncConfig {
@@ -85,7 +103,7 @@ final class LocalStore {
     }
 
     func saveICloudConfig(_ config: ICloudSyncConfig) {
-        save(config, to: "icloud-config.json")
+        saveAsync(config, to: "icloud-config.json")
     }
 
     func loadTranslations() -> [String: EmailTranslationResult] {
@@ -93,7 +111,7 @@ final class LocalStore {
     }
 
     func saveTranslations(_ map: [String: EmailTranslationResult]) {
-        save(map, to: "translations.json")
+        saveAsync(map, to: "translations.json", compact: true)
     }
 
     func loadCompletedActionKeys() -> Set<String> {
@@ -102,7 +120,7 @@ final class LocalStore {
     }
 
     func saveCompletedActionKeys(_ keys: Set<String>) {
-        save(Array(keys).sorted(), to: "completed-actions.json")
+        saveAsync(Array(keys).sorted(), to: "completed-actions.json")
     }
 
     static func translationKey(emailId: String, targetLang: TranslateTargetLang) -> String {

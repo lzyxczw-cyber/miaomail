@@ -35,14 +35,18 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     var activeAccounts: [Account] {
         accounts.filter { $0.deletedAt == nil }
     }
-    @Published var emails: [EmailMessage] = []
+    @Published var emails: [EmailMessage] = [] {
+        didSet { rebuildEmailCaches() }
+    }
     @Published var rules: [AiRule] = []
     @Published var aiConfig: AiConfig = .default
     @Published var preferences: AppPreferences = .default
     @Published var icloudConfig: ICloudSyncConfig = .default
 
     @Published var selectedTab: AppTab = .today
-    @Published var completedActionKeys: Set<String> = []
+    @Published var completedActionKeys: Set<String> = [] {
+        didSet { rebuildActionItemsCache() }
+    }
     @Published var chatTurns: [ChatTurn] = []
     @Published var pendingAssistantPrompt: String? = nil
     @Published var quickReplyEmail: EmailMessage? = nil
@@ -85,6 +89,16 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     private var translationCache: [String: EmailTranslationResult] = [:]
     private var toastDismissTask: Task<Void, Never>?
 
+    private(set) var sortedEmails: [EmailMessage] = []
+    private(set) var activeInboxEmails: [EmailMessage] = []
+    private(set) var todayNeedsReplyEmails: [EmailMessage] = []
+    private(set) var todayHighPriorityEmails: [EmailMessage] = []
+    private(set) var quietArchivedEmails: [EmailMessage] = []
+    private(set) var allActionItems: [ActionItemEntry] = []
+    private(set) var untriagedInboxCount: Int = 0
+    private(set) var totalInboxUnreadCount: Int = 0
+    private(set) var folderCounts: [MailFolderFilter: Int] = [:]
+
     override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
@@ -126,94 +140,87 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         }
     }
 
-    // MARK: - Filtered Views & Counts
+    // MARK: - Filtered Views & Caches
 
-    var visibleEmails: [EmailMessage] {
-        filteredEmails(
-            folder: selectedFolder,
-            accountId: selectedAccountId,
-            unreadOnly: unreadOnly,
-            searchText: searchText
-        )
-    }
+    private func rebuildEmailCaches() {
+        let sorted = emails.sorted { $0.parsedDate > $1.parsedDate }
+        sortedEmails = sorted
 
-    func filteredEmails(
-        folder: MailFolderFilter,
-        accountId: String?,
-        unreadOnly: Bool,
-        searchText: String
-    ) -> [EmailMessage] {
-        let base = emails.filter { email in
-            if let accId = accountId, email.accountId != accId { return false }
-            if unreadOnly && email.isRead { return false }
+        var activeInbox: [EmailMessage] = []
+        var needsReply: [EmailMessage] = []
+        var highPriority: [EmailMessage] = []
+        var quietArchived: [EmailMessage] = []
+        var untriaged = 0
+        var totalUnread = 0
+        var counts: [MailFolderFilter: Int] = [:]
 
-            switch folder {
-            case .inbox:
-                return !email.isDeleted && !email.isArchived && !email.isSpam && email.folder == "INBOX"
-            case .unread:
-                return !email.isDeleted && !email.isArchived && !email.isSpam && !email.isRead
-            case .starred:
-                return !email.isDeleted && email.isStarred
-            case .needsReply:
-                return !email.isDeleted && !email.isArchived && !email.isSpam && email.aiNeedsReply
-            case .archive:
-                return !email.isDeleted && !email.isSpam && email.isArchived
-            case .sent:
-                return !email.isDeleted && email.folder == "Sent"
-            case .spam:
-                return !email.isDeleted && email.isSpam
-            case .trash:
-                return email.isDeleted || email.folder == "Trash"
-            case .category(let cat):
-                return !email.isDeleted && !email.isSpam && email.aiCategory == cat
+        for email in sorted {
+            let spam = email.isSpam
+            let deletedOrTrash = email.isDeleted || email.folder == "Trash"
+
+            if deletedOrTrash {
+                counts[.trash, default: 0] += 1
+                continue
+            }
+
+            if spam {
+                counts[.spam, default: 0] += 1
+                continue
+            }
+
+            if email.isStarred {
+                counts[.starred, default: 0] += 1
+            }
+
+            if email.folder == "Sent" {
+                counts[.sent, default: 0] += 1
+            }
+
+            if email.isArchived {
+                counts[.archive, default: 0] += 1
+            }
+
+            if let cat = email.aiCategory {
+                counts[.category(cat), default: 0] += 1
+            }
+
+            if email.isArchived || email.aiCategory == .newsletter || email.aiCategory == .notification {
+                quietArchived.append(email)
+            }
+
+            if !email.isArchived {
+                if !email.isRead {
+                    totalUnread += 1
+                    counts[.unread, default: 0] += 1
+                    if email.folder == "INBOX" {
+                        counts[.inbox, default: 0] += 1
+                    }
+                }
+                if email.aiNeedsReply {
+                    counts[.needsReply, default: 0] += 1
+                }
+                if email.folder == "INBOX" {
+                    activeInbox.append(email)
+                    if email.aiNeedsReply { needsReply.append(email) }
+                    if email.aiPriority == .high { highPriority.append(email) }
+                    if email.aiSummary == nil || email.aiSummary?.isEmpty == true {
+                        untriaged += 1
+                    }
+                }
             }
         }
 
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered: [EmailMessage]
-        if query.isEmpty {
-            filtered = base
-        } else {
-            filtered = base.filter { email in
-                email.subject.lowercased().contains(query)
-                    || email.fromName.lowercased().contains(query)
-                    || email.fromAddress.lowercased().contains(query)
-                    || (email.aiSummary?.lowercased().contains(query) ?? false)
-                    || email.textBody.lowercased().contains(query)
-            }
-        }
-        return filtered.sorted { $0.parsedDate > $1.parsedDate }
+        activeInboxEmails = activeInbox
+        todayNeedsReplyEmails = needsReply
+        todayHighPriorityEmails = highPriority
+        quietArchivedEmails = quietArchived
+        untriagedInboxCount = untriaged
+        totalInboxUnreadCount = totalUnread
+        folderCounts = counts
+        rebuildActionItemsCache()
     }
 
-    var activeInboxEmails: [EmailMessage] {
-        emails
-            .filter { !$0.isDeleted && !$0.isArchived && !$0.isSpam && $0.folder == "INBOX" }
-            .sorted { $0.parsedDate > $1.parsedDate }
-    }
-
-    var todayNeedsReplyEmails: [EmailMessage] {
-        activeInboxEmails.filter { $0.aiNeedsReply }
-    }
-
-    var todayHighPriorityEmails: [EmailMessage] {
-        activeInboxEmails.filter { $0.aiPriority == .high }
-    }
-
-    var quietArchivedEmails: [EmailMessage] {
-        emails
-            .filter { !$0.isDeleted && !$0.isSpam && ($0.isArchived || $0.aiCategory == .newsletter || $0.aiCategory == .notification) }
-            .sorted { $0.parsedDate > $1.parsedDate }
-    }
-
-    var untriagedInboxCount: Int {
-        activeInboxEmails.filter { $0.aiSummary == nil || $0.aiSummary?.isEmpty == true }.count
-    }
-
-    static func actionItemKey(emailId: String, item: String) -> String {
-        "\(emailId)::\(item)"
-    }
-
-    var allActionItems: [ActionItemEntry] {
+    private func rebuildActionItemsCache() {
         var entries: [ActionItemEntry] = []
         for mail in activeInboxEmails where !mail.aiActionItems.isEmpty {
             for item in mail.aiActionItems {
@@ -232,10 +239,66 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 )
             }
         }
-        return entries.sorted { lhs, rhs in
+        allActionItems = entries.sorted { lhs, rhs in
             if lhs.isCompleted != rhs.isCompleted { return !lhs.isCompleted }
             return false
         }
+    }
+
+    var visibleEmails: [EmailMessage] {
+        filteredEmails(
+            folder: selectedFolder,
+            accountId: selectedAccountId,
+            unreadOnly: unreadOnly,
+            searchText: searchText
+        )
+    }
+
+    func filteredEmails(
+        folder: MailFolderFilter,
+        accountId: String?,
+        unreadOnly: Bool,
+        searchText: String
+    ) -> [EmailMessage] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        return sortedEmails.filter { email in
+            if let accId = accountId, email.accountId != accId { return false }
+            if unreadOnly && email.isRead { return false }
+
+            let matchesFolder: Bool
+            switch folder {
+            case .inbox:
+                matchesFolder = !email.isDeleted && !email.isArchived && !email.isSpam && email.folder == "INBOX"
+            case .unread:
+                matchesFolder = !email.isDeleted && !email.isArchived && !email.isSpam && !email.isRead
+            case .starred:
+                matchesFolder = !email.isDeleted && email.isStarred
+            case .needsReply:
+                matchesFolder = !email.isDeleted && !email.isArchived && !email.isSpam && email.aiNeedsReply
+            case .archive:
+                matchesFolder = !email.isDeleted && !email.isSpam && email.isArchived
+            case .sent:
+                matchesFolder = !email.isDeleted && email.folder == "Sent"
+            case .spam:
+                matchesFolder = !email.isDeleted && email.isSpam
+            case .trash:
+                matchesFolder = email.isDeleted || email.folder == "Trash"
+            case .category(let cat):
+                matchesFolder = !email.isDeleted && !email.isSpam && email.aiCategory == cat
+            }
+            guard matchesFolder else { return false }
+            if query.isEmpty { return true }
+            return email.subject.lowercased().contains(query)
+                || email.fromName.lowercased().contains(query)
+                || email.fromAddress.lowercased().contains(query)
+                || (email.aiSummary?.lowercased().contains(query) ?? false)
+                || email.textBody.lowercased().contains(query)
+        }
+    }
+
+    static func actionItemKey(emailId: String, item: String) -> String {
+        "\(emailId)::\(item)"
     }
 
     func toggleActionItem(key: String) {
@@ -267,7 +330,10 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     }
 
     func count(for filter: MailFolderFilter) -> Int {
-        emails.filter { email in
+        if selectedAccountId == nil {
+            return folderCounts[filter] ?? 0
+        }
+        return emails.filter { email in
             if let accId = selectedAccountId, email.accountId != accId { return false }
             switch filter {
             case .inbox:
@@ -290,10 +356,6 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 return !email.isDeleted && !email.isSpam && email.aiCategory == cat
             }
         }.count
-    }
-
-    var totalInboxUnreadCount: Int {
-        emails.filter { !$0.isDeleted && !$0.isArchived && !$0.isSpam && !$0.isRead }.count
     }
 
     // MARK: - Notifications & Badge
@@ -403,6 +465,11 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     // MARK: - Toast
 
     func showToast(_ text: String, isError: Bool = false) {
+        if isError {
+            Haptics.error()
+        } else {
+            Haptics.success()
+        }
         toastDismissTask?.cancel()
         toastMessage = ToastItem(text: text, isError: isError)
         toastDismissTask = Task {
@@ -872,7 +939,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     var canUseAi: Bool {
         if aiConfig.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         if aiConfig.isLocalEndpoint { return true }
-        return !currentAiApiKey().isEmpty
+        return aiConfig.hasApiKey
     }
 
     func currentAiApiKey() -> String {

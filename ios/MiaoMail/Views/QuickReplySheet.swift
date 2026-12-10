@@ -3,6 +3,7 @@ import SwiftUI
 struct QuickReplySheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let email: EmailMessage
 
     @State private var tone: ReplyTone = .professional
@@ -63,6 +64,7 @@ struct QuickReplySheet: View {
                                 HStack(spacing: 8) {
                                     ForEach(intentChips, id: \.title) { chip in
                                         Button {
+                                            Haptics.selection()
                                             customHint = chip.hint
                                             Task { await generateDraft(hint: chip.hint) }
                                         } label: {
@@ -72,6 +74,7 @@ struct QuickReplySheet: View {
                                                 .padding(.vertical, 8)
                                                 .background(Color.accentColor.opacity(0.12), in: Capsule())
                                         }
+                                        .buttonStyle(PressScaleButtonStyle())
                                         .disabled(generating)
                                     }
                                 }
@@ -84,12 +87,16 @@ struct QuickReplySheet: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                        .onChange(of: tone) { _, _ in
+                            Haptics.selection()
+                        }
 
                         HStack(spacing: 8) {
                             TextField("补充一句回复要点（可选）", text: $customHint)
                                 .textFieldStyle(.roundedBorder)
 
                             Button {
+                                Haptics.light()
                                 Task { await generateDraft(hint: customHint) }
                             } label: {
                                 if generating {
@@ -123,6 +130,7 @@ struct QuickReplySheet: View {
                                 .padding(8)
                                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                         }
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
                     if let errorMessage {
@@ -191,8 +199,12 @@ struct QuickReplySheet: View {
                 apiKey: appState.currentAiApiKey()
             )
             draftSubject = drafted.subject
-            draftBody = drafted.body
+            Haptics.success()
+            withAnimation(reduceMotion ? nil : .miaoSpring) {
+                draftBody = drafted.body
+            }
         } catch {
+            Haptics.error()
             errorMessage = error.localizedDescription
         }
     }

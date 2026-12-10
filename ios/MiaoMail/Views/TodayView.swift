@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TodayView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showQuietSection = false
 
     private var greetingTitle: String {
@@ -14,10 +15,7 @@ struct TodayView: View {
     }
 
     private var dateSubtitle: String {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "zh_CN")
-        fmt.dateFormat = "M月d日 EEEE"
-        return fmt.string(from: Date())
+        DateFormatting.todayHeaderString()
     }
 
     private var briefSummaryText: String {
@@ -63,6 +61,7 @@ struct TodayView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
+                        Haptics.medium()
                         Task { await appState.syncAllAccounts() }
                     } label: {
                         if appState.isSyncing {
@@ -228,6 +227,7 @@ struct TodayView: View {
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
             } else if appState.untriagedInboxCount > 0 {
                 Button {
+                    Haptics.medium()
                     Task { await appState.triageInboxBatch() }
                 } label: {
                     HStack(spacing: 6) {
@@ -252,11 +252,16 @@ struct TodayView: View {
     }
 
     private func kpiPill(title: String, count: Int, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(count)")
                     .font(.title3.bold().monospacedDigit())
                     .foregroundStyle(count > 0 ? tint : .secondary)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .miaoSnappy, value: count)
                 Text(title)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -266,7 +271,7 @@ struct TodayView: View {
             .padding(.vertical, 10)
             .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .frame(minHeight: 44)
     }
 
@@ -322,6 +327,7 @@ struct TodayView: View {
 
                     HStack(spacing: 10) {
                         Button {
+                            Haptics.light()
                             appState.quickReplyEmail = mail
                         } label: {
                             Label("AI 帮写回复", systemImage: "wand.and.stars")
@@ -367,15 +373,23 @@ struct TodayView: View {
                     }
                     HStack(alignment: .top, spacing: 12) {
                         Button {
-                            appState.toggleActionItem(key: entry.id)
+                            if !entry.isCompleted {
+                                Haptics.light()
+                            } else {
+                                Haptics.selection()
+                            }
+                            withAnimation(reduceMotion ? nil : .miaoSnappy) {
+                                appState.toggleActionItem(key: entry.id)
+                            }
                         } label: {
                             Image(systemName: entry.isCompleted ? "checkmark.circle.fill" : "circle")
                                 .font(.title3)
                                 .foregroundStyle(entry.isCompleted ? Color.green : Color.secondary)
+                                .symbolEffect(.bounce, value: entry.isCompleted)
                                 .frame(width: 28, height: 28)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScaleButtonStyle(scale: 0.90))
                         .accessibilityLabel(entry.isCompleted ? "标为未完成" : "标为已完成")
 
                         NavigationLink(value: entry.emailId) {
@@ -408,7 +422,8 @@ struct TodayView: View {
         let quiet = appState.quietArchivedEmails
         return VStack(alignment: .leading, spacing: 10) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                Haptics.selection()
+                withAnimation(reduceMotion ? nil : .miaoSpring) {
                     showQuietSection.toggle()
                 }
             } label: {
@@ -424,15 +439,16 @@ struct TodayView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Image(systemName: showQuietSection ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(showQuietSection ? 180 : 0))
                 }
                 .padding(14)
                 .frame(minHeight: 44)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle(scale: 0.98))
 
             if showQuietSection {
                 VStack(spacing: 8) {
@@ -461,11 +477,13 @@ struct TodayView: View {
                     }
 
                     Button("在收件箱中查看通知与订阅") {
+                        Haptics.light()
                         appState.openInboxWithFilter(.category(.notification))
                     }
                     .font(.footnote.weight(.medium))
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }

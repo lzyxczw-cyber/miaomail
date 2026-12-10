@@ -26,7 +26,10 @@ struct RootView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: appState.toastMessage)
+        .animation(reduceMotion ? nil : .miaoSpring, value: appState.toastMessage)
+        .onChange(of: appState.selectedTab) { _, _ in
+            Haptics.selection()
+        }
         .sheet(isPresented: $appState.showNewAccountSheet) {
             AccountEditorView(editingAccount: nil)
         }

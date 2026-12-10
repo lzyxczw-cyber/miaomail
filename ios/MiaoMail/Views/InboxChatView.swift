@@ -47,7 +47,10 @@ struct InboxChatView: View {
                 if !appState.chatTurns.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("清空") {
-                            appState.chatTurns.removeAll()
+                            Haptics.medium()
+                            withAnimation(reduceMotion ? nil : .miaoSpring) {
+                                appState.chatTurns.removeAll()
+                            }
                         }
                         .disabled(asking)
                     }
@@ -102,6 +105,7 @@ struct InboxChatView: View {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                     ForEach(quickCards, id: \.title) { card in
                         Button {
+                            Haptics.light()
                             input = card.prompt
                             Task { await sendQuestion() }
                         } label: {
@@ -122,7 +126,7 @@ struct InboxChatView: View {
                             .padding(12)
                             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScaleButtonStyle())
                         .disabled(asking)
                     }
                 }
@@ -191,6 +195,7 @@ struct InboxChatView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: turn.role == .user ? .trailing : .leading)
                         .id(turn.id)
+                        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
                     }
 
                     if asking {
@@ -261,9 +266,12 @@ struct InboxChatView: View {
     private func sendQuestion() async {
         let q = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !asking else { return }
+        Haptics.light()
         input = ""
         let history = appState.chatTurns
-        appState.chatTurns.append(ChatTurn(role: .user, content: q))
+        withAnimation(reduceMotion ? nil : .miaoSpring) {
+            appState.chatTurns.append(ChatTurn(role: .user, content: q))
+        }
         asking = true
         defer { asking = false }
 
@@ -275,13 +283,19 @@ struct InboxChatView: View {
                 config: appState.aiConfig,
                 apiKey: appState.currentAiApiKey()
             )
-            appState.chatTurns.append(
-                ChatTurn(role: .assistant, content: reply.answer, referencedEmailIds: reply.referencedIds)
-            )
+            Haptics.soft()
+            withAnimation(reduceMotion ? nil : .miaoSpring) {
+                appState.chatTurns.append(
+                    ChatTurn(role: .assistant, content: reply.answer, referencedEmailIds: reply.referencedIds)
+                )
+            }
         } catch {
-            appState.chatTurns.append(
-                ChatTurn(role: .assistant, content: "请求失败：\(error.localizedDescription)")
-            )
+            Haptics.error()
+            withAnimation(reduceMotion ? nil : .miaoSpring) {
+                appState.chatTurns.append(
+                    ChatTurn(role: .assistant, content: "请求失败：\(error.localizedDescription)")
+                )
+            }
         }
     }
 }

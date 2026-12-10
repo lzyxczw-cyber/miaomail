@@ -19,10 +19,12 @@
 		735AFAAFDA8C9DABB7B1C992 /* MiaoMailApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E242CD9FA557759A9FD6B1F5 /* MiaoMailApp.swift */; };
 		7B5F5F76800691E1EEB7AE04 /* DemoData.swift in Sources */ = {isa = PBXBuildFile; fileRef = B59945B1A4567872DD48EFD6 /* DemoData.swift */; };
 		7C6EDB44B7982E7A6463EDCF /* InboxChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BD4EDF7387C4B53D94B6926 /* InboxChatView.swift */; };
+		873840EC99D9C2992A1D7D19 /* MotionModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A757BEB433B428C01AD5918 /* MotionModifiers.swift */; };
 		9352BF9EBE7E7EAEB21709BE /* MIMEParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AA9B2DC05C0F6B29FB2B05D /* MIMEParser.swift */; };
 		996E365AA23ABCB47EEBAC53 /* SafeHTMLWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A249FE5BA1277F2F5FEB5A /* SafeHTMLWebView.swift */; };
 		9AD6C55E3CC3E517AFF53EDF /* MailModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D28304FB88B25474DACA7C /* MailModels.swift */; };
 		A207CAE4D3F91236A8431171 /* LocalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C7691951B16B27FA0D36DFB /* LocalStore.swift */; };
+		AE842F8950CCB86C3F762CA7 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B4832E1DA84034D70104E44 /* Haptics.swift */; };
 		B4CDAE1161E91E29A9836E83 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9D438FE2D129E63367EBA403 /* Assets.xcassets */; };
 		BB5F924B8669808C2079FDAE /* IMAPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A79E39065517951F6FB6B81 /* IMAPClient.swift */; };
 		C2AEE3692F7CC46E9DCE781A /* EmailListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8563B4BF35D2B0C03B78472 /* EmailListView.swift */; };
@@ -40,8 +42,10 @@
 		0EA6337A1090BB76271E51DE /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
 		10932DDE346DFCDB89989587 /* QuickReplySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickReplySheet.swift; sourceTree = "<group>"; };
 		1AA9B2DC05C0F6B29FB2B05D /* MIMEParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIMEParser.swift; sourceTree = "<group>"; };
+		1B4832E1DA84034D70104E44 /* Haptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Haptics.swift; sourceTree = "<group>"; };
 		2DA2D62589A76D09BF72D423 /* KeychainService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainService.swift; sourceTree = "<group>"; };
 		329917837B1BEA38E55A1BDA /* ICloudSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudSyncService.swift; sourceTree = "<group>"; };
+		3A757BEB433B428C01AD5918 /* MotionModifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionModifiers.swift; sourceTree = "<group>"; };
 		4C7691951B16B27FA0D36DFB /* LocalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalStore.swift; sourceTree = "<group>"; };
 		617706DCE47ED9929092CF2C /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		61C587D01E0E15A2CC181D5E /* SMTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMTPClient.swift; sourceTree = "<group>"; };
@@ -77,6 +81,7 @@
 			children = (
 				0EA6337A1090BB76271E51DE /* AIService.swift */,
 				B59945B1A4567872DD48EFD6 /* DemoData.swift */,
+				1B4832E1DA84034D70104E44 /* Haptics.swift */,
 				329917837B1BEA38E55A1BDA /* ICloudSyncService.swift */,
 				9A79E39065517951F6FB6B81 /* IMAPClient.swift */,
 				2DA2D62589A76D09BF72D423 /* KeychainService.swift */,
@@ -127,6 +132,7 @@
 				D8563B4BF35D2B0C03B78472 /* EmailListView.swift */,
 				0BD4EDF7387C4B53D94B6926 /* InboxChatView.swift */,
 				D64F66862ACD5B0F658DC1A6 /* MailboxesView.swift */,
+				3A757BEB433B428C01AD5918 /* MotionModifiers.swift */,
 				10932DDE346DFCDB89989587 /* QuickReplySheet.swift */,
 				E13DF23818E5A90780A77D65 /* RootView.swift */,
 				F6A249FE5BA1277F2F5FEB5A /* SafeHTMLWebView.swift */,
@@ -223,6 +229,7 @@
 				7B5F5F76800691E1EEB7AE04 /* DemoData.swift in Sources */,
 				C3143E1CCE3368CC7AAF17B8 /* EmailDetailView.swift in Sources */,
 				C2AEE3692F7CC46E9DCE781A /* EmailListView.swift in Sources */,
+				AE842F8950CCB86C3F762CA7 /* Haptics.swift in Sources */,
 				0B1CD37281384093D44481D4 /* ICloudSyncService.swift in Sources */,
 				BB5F924B8669808C2079FDAE /* IMAPClient.swift in Sources */,
 				7C6EDB44B7982E7A6463EDCF /* InboxChatView.swift in Sources */,
@@ -232,6 +239,7 @@
 				9AD6C55E3CC3E517AFF53EDF /* MailModels.swift in Sources */,
 				447A9C7A658EE4B9E3DCCECB /* MailboxesView.swift in Sources */,
 				735AFAAFDA8C9DABB7B1C992 /* MiaoMailApp.swift in Sources */,
+				873840EC99D9C2992A1D7D19 /* MotionModifiers.swift in Sources */,
 				55E1EA9D3052D184406D784A /* Presets.swift in Sources */,
 				3435523144C4CB2DBCF22F08 /* QuickReplySheet.swift in Sources */,
 				D0AD17329327252242A22459 /* RootView.swift in Sources */,
@@ -282,7 +290,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = CQ7PB894B4;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -365,7 +373,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = CQ7PB894B4;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

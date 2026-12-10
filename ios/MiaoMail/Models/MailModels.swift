@@ -419,6 +419,9 @@ struct ChatTurn: Identifiable, Equatable {
 }
 
 enum DateFormatting {
+    private static let cacheLock = NSLock()
+    private static var parsedCache: [String: Date] = [:]
+
     private static let isoWithFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -428,6 +431,35 @@ enum DateFormatting {
     private static let isoStandard: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let timeShortFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let monthDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M/d"
+        return f
+    }()
+
+    private static let fullDisplayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
+
+    private static let todayHeaderFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"
         return f
     }()
 
@@ -444,23 +476,44 @@ enum DateFormatting {
 
     static func parseISO(_ string: String) -> Date? {
         guard !string.isEmpty else { return nil }
-        return isoWithFractional.date(from: string) ?? isoStandard.date(from: string)
+        cacheLock.lock()
+        if let cached = parsedCache[string] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        guard let parsed = isoWithFractional.date(from: string) ?? isoStandard.date(from: string) else {
+            return nil
+        }
+
+        cacheLock.lock()
+        if parsedCache.count > 2000 {
+            parsedCache.removeAll(keepingCapacity: true)
+        }
+        parsedCache[string] = parsed
+        cacheLock.unlock()
+        return parsed
+    }
+
+    static func todayHeaderString(_ date: Date = Date()) -> String {
+        todayHeaderFormatter.string(from: date)
     }
 
     static func shortRelative(_ iso: String) -> String {
         guard let date = parseISO(iso) else { return "" }
         let cal = Calendar.current
         if cal.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
+            return timeShortFormatter.string(from: date)
         }
         if cal.isDateInYesterday(date) {
             return "昨天"
         }
-        return date.formatted(.dateTime.month().day())
+        return monthDayFormatter.string(from: date)
     }
 
     static func fullDisplay(_ iso: String) -> String {
         guard let date = parseISO(iso) else { return iso }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        return fullDisplayFormatter.string(from: date)
     }
 }

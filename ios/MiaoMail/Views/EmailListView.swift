@@ -2,6 +2,8 @@ import SwiftUI
 
 struct EmailListView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var chipNamespace
     @State private var navPath = NavigationPath()
 
     var scopedFolder: MailFolderFilter? = nil
@@ -102,14 +104,19 @@ struct EmailListView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    appState.unreadOnly.toggle()
+                    Haptics.selection()
+                    withAnimation(reduceMotion ? nil : .miaoSnappy) {
+                        appState.unreadOnly.toggle()
+                    }
                 } label: {
                     Image(systemName: appState.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .symbolEffect(.bounce, value: appState.unreadOnly)
                 }
                 .accessibilityLabel("仅看未读")
 
                 if appState.canUseAi {
                     Button {
+                        Haptics.medium()
                         Task { await appState.triageInboxBatch() }
                     } label: {
                         if appState.isTriaging {
@@ -139,19 +146,28 @@ struct EmailListView: View {
                 ForEach(aiFilterChips) { chip in
                     let isSelected = appState.selectedFolder == chip
                     Button {
-                        appState.selectedFolder = chip
+                        Haptics.selection()
+                        withAnimation(reduceMotion ? nil : .miaoSnappy) {
+                            appState.selectedFolder = chip
+                        }
                     } label: {
                         Text(chipTitle(for: chip))
                             .font(.subheadline.weight(isSelected ? .semibold : .regular))
                             .foregroundStyle(isSelected ? Color.white : Color.primary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(
-                                isSelected ? Color.accentColor : Color(.secondarySystemGroupedBackground),
-                                in: Capsule()
-                            )
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color.accentColor)
+                                        .matchedGeometryEffect(id: "activeChip", in: chipNamespace)
+                                } else {
+                                    Capsule()
+                                        .fill(Color(.secondarySystemGroupedBackground))
+                                }
+                            }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle(scale: 0.96))
                     .frame(minHeight: 36)
                 }
             }
@@ -261,6 +277,7 @@ struct EmailListView: View {
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                     Button {
+                        Haptics.light()
                         appState.updateEmailFlags(email, isRead: !email.isRead)
                     } label: {
                         Label(email.isRead ? "标为未读" : "标为已读", systemImage: email.isRead ? "envelope.badge" : "envelope.open")
@@ -269,12 +286,14 @@ struct EmailListView: View {
                 }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
+                        Haptics.medium()
                         appState.updateEmailFlags(email, isDeleted: true)
                     } label: {
                         Label("删除", systemImage: "trash")
                     }
 
                     Button {
+                        Haptics.light()
                         appState.updateEmailFlags(email, isArchived: !email.isArchived)
                     } label: {
                         Label(email.isArchived ? "移回收件箱" : "归档", systemImage: "archivebox")
@@ -282,6 +301,7 @@ struct EmailListView: View {
                     .tint(.indigo)
 
                     Button {
+                        Haptics.medium()
                         appState.updateEmailFlags(email, isStarred: !email.isStarred)
                     } label: {
                         Label(email.isStarred ? "取消星标" : "星标", systemImage: "star.fill")

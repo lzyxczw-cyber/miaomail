@@ -72,6 +72,7 @@ struct MailboxesView: View {
                                 }
                                 if !account.isDemo {
                                     Button {
+                                        Haptics.medium()
                                         Task { await appState.syncAccount(id: account.id) }
                                     } label: {
                                         Label("立即同步", systemImage: "arrow.clockwise")
@@ -201,6 +202,7 @@ struct MailboxesView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
+                        Haptics.medium()
                         Task { await appState.syncAllAccounts() }
                     } label: {
                         if appState.isSyncing {
@@ -213,6 +215,7 @@ struct MailboxesView: View {
                     .accessibilityLabel("同步全部邮箱")
 
                     Button {
+                        Haptics.selection()
                         appState.showSettingsSheet = true
                     } label: {
                         Image(systemName: "gearshape")
@@ -224,11 +227,7 @@ struct MailboxesView: View {
     }
 
     private func folderCount(_ filter: MailFolderFilter) -> Int {
-        let items = appState.filteredEmails(folder: filter, accountId: nil, unreadOnly: false, searchText: "")
-        if filter == .inbox {
-            return items.filter { !$0.isRead }.count
-        }
-        return items.count
+        appState.folderCounts[filter] ?? 0
     }
 
     private func statusColor(for account: Account) -> Color {

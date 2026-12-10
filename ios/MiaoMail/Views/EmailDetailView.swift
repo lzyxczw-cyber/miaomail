@@ -9,6 +9,9 @@ struct EmailDetailView: View {
     @State private var allowRemoteImages = false
     @State private var htmlHeight: CGFloat = 280
     @State private var insightsExpanded = true
+    @State private var hasRemoteImages = false
+    @State private var looksForeign = false
+    @State private var barVisible = false
 
     @AppStorage("miaomail:translateLang") private var targetLangRaw: String = TranslateTargetLang.zhCN.rawValue
     @State private var translation: EmailTranslationResult? = nil
@@ -25,21 +28,27 @@ struct EmailDetailView: View {
         TranslateTargetLang(rawValue: targetLangRaw) ?? .zhCN
     }
 
-    private var hasRemoteImages: Bool {
-        email.htmlBody.range(of: "https?:", options: .regularExpression) != nil
+    private var showForeignTranslateBanner: Bool {
+        looksForeign && targetLang == .zhCN && translation == nil && !translating && !email.isSpam
     }
 
-    private var looksForeignForZhCN: Bool {
-        guard targetLang == .zhCN, translation == nil, !translating else { return false }
+    nonisolated private static func detectEmailTraits(
+        subject: String,
+        textBody: String,
+        htmlBody: String,
+        snippet: String
+    ) -> (hasRemoteImages: Bool, looksForeign: Bool) {
+        let remote = htmlBody.range(of: "https?:", options: .regularExpression) != nil
+
         let bodySample: String
-        if !email.textBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            bodySample = email.textBody
-        } else if !email.htmlBody.isEmpty {
-            bodySample = MIMEParser.htmlToPlainText(email.htmlBody)
+        if !textBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            bodySample = textBody
+        } else if !htmlBody.isEmpty {
+            bodySample = MIMEParser.htmlToPlainText(htmlBody)
         } else {
-            bodySample = email.snippet
+            bodySample = snippet
         }
-        let sample = String((email.subject + " " + bodySample).prefix(600))
+        let sample = String((subject + " " + bodySample).prefix(600))
         var latinOrKanaOrHangul = 0
         var cjkHan = 0
         var totalLetters = 0
@@ -57,10 +66,15 @@ struct EmailDetailView: View {
                 totalLetters += 1
             }
         }
-        guard totalLetters >= 20 else { return false }
-        let foreignRatio = Double(latinOrKanaOrHangul) / Double(totalLetters)
-        let hanRatio = Double(cjkHan) / Double(totalLetters)
-        return foreignRatio > 0.40 && hanRatio < 0.15
+        let foreign: Bool
+        if totalLetters >= 20 {
+            let foreignRatio = Double(latinOrKanaOrHangul) / Double(totalLetters)
+            let hanRatio = Double(cjkHan) / Double(totalLetters)
+            foreign = foreignRatio > 0.40 && hanRatio < 0.15
+        } else {
+            foreign = false
+        }
+        return (remote, foreign)
     }
 
     var body: some View {
@@ -133,12 +147,9 @@ struct EmailDetailView: View {
                 if let summary = email.aiSummary, !summary.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Button {
-                            if reduceMotion {
+                            Haptics.selection()
+                            withAnimation(reduceMotion ? nil : .miaoSpring) {
                                 insightsExpanded.toggle()
-                            } else {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    insightsExpanded.toggle()
-                                }
                             }
                         } label: {
                             HStack(spacing: 8) {
@@ -162,9 +173,10 @@ struct EmailDetailView: View {
                                         .padding(.vertical, 2)
                                         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
                                 }
-                                Image(systemName: insightsExpanded ? "chevron.up" : "chevron.down")
+                                Image(systemName: "chevron.down")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
+                                    .rotationEffect(.degrees(insightsExpanded ? 180 : 0))
                             }
                             .contentShape(Rectangle())
                         }
@@ -184,12 +196,20 @@ struct EmailDetailView: View {
                                         let key = AppState.actionItemKey(emailId: email.id, item: item)
                                         let done = appState.completedActionKeys.contains(key)
                                         Button {
-                                            appState.toggleActionItem(key: key)
+                                            if !done {
+                                                Haptics.light()
+                                            } else {
+                                                Haptics.selection()
+                                            }
+                                            withAnimation(reduceMotion ? nil : .miaoSnappy) {
+                                                appState.toggleActionItem(key: key)
+                                            }
                                         } label: {
                                             HStack(alignment: .top, spacing: 8) {
                                                 Image(systemName: done ? "checkmark.circle.fill" : "circle")
                                                     .font(.subheadline)
                                                     .foregroundStyle(done ? Color.green : Color.secondary)
+                                                    .symbolEffect(.bounce, value: done)
                                                     .padding(.top, 1)
                                                 Text(item)
                                                     .font(.footnote)
@@ -201,7 +221,7 @@ struct EmailDetailView: View {
                                             .frame(minHeight: 28)
                                             .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(PressScaleButtonStyle(scale: 0.98))
                                     }
                                 }
                             }
@@ -212,7 +232,7 @@ struct EmailDetailView: View {
                 }
 
                 // Auto-detected foreign language banner
-                if looksForeignForZhCN && !email.isSpam {
+                if showForeignTranslateBanner {
                     HStack(spacing: 10) {
                         Image(systemName: "character.bubble.fill")
                             .foregroundStyle(Color.accentColor)
@@ -220,12 +240,14 @@ struct EmailDetailView: View {
                             .font(.footnote.weight(.medium))
                         Spacer()
                         Button("一键翻译成简体中文") {
+                            Haptics.light()
                             Task { await runTranslation(lang: .zhCN, force: false) }
                         }
                         .font(.footnote.weight(.semibold))
                     }
                     .padding(12)
                     .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 // Translation Card
@@ -250,6 +272,7 @@ struct EmailDetailView: View {
                             .pickerStyle(.menu)
                             .labelsHidden()
                             .onChange(of: targetLangRaw) { _, newValue in
+                                Haptics.selection()
                                 if let nextLang = TranslateTargetLang(rawValue: newValue) {
                                     Task { await runTranslation(lang: nextLang, force: false) }
                                 }
@@ -259,6 +282,7 @@ struct EmailDetailView: View {
 
                             if let tr = translation {
                                 Button {
+                                    Haptics.light()
                                     UIPasteboard.general.string = "\(tr.translatedSubject)\n\n\(tr.translatedBody)"
                                     appState.showToast("译文已复制")
                                 } label: {
@@ -269,6 +293,7 @@ struct EmailDetailView: View {
                             }
 
                             Button {
+                                Haptics.light()
                                 Task { await runTranslation(lang: targetLang, force: true) }
                             } label: {
                                 Image(systemName: "arrow.clockwise")
@@ -278,7 +303,10 @@ struct EmailDetailView: View {
                             .accessibilityLabel("重新翻译")
 
                             Button {
-                                viewMode = .original
+                                Haptics.selection()
+                                withAnimation(reduceMotion ? nil : .miaoSpring) {
+                                    viewMode = .original
+                                }
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
@@ -292,6 +320,9 @@ struct EmailDetailView: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                        .onChange(of: viewMode) { _, _ in
+                            Haptics.selection()
+                        }
 
                         if translating && translation == nil {
                             HStack(spacing: 8) {
@@ -321,6 +352,7 @@ struct EmailDetailView: View {
                     }
                     .padding(14)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 // Attachments
@@ -412,18 +444,39 @@ struct EmailDetailView: View {
         }
         .onAppear {
             translation = appState.cachedTranslation(emailId: email.id, targetLang: targetLang)
+            if reduceMotion {
+                barVisible = true
+            } else {
+                withAnimation(.miaoSpring.delay(0.05)) {
+                    barVisible = true
+                }
+            }
+        }
+        .task(id: email.id) {
+            let subject = email.subject
+            let textBody = email.textBody
+            let htmlBody = email.htmlBody
+            let snippet = email.snippet
+            let traits = await Task.detached(priority: .userInitiated) {
+                Self.detectEmailTraits(subject: subject, textBody: textBody, htmlBody: htmlBody, snippet: snippet)
+            }.value
+            hasRemoteImages = traits.hasRemoteImages
+            looksForeign = traits.looksForeign
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
+                    Haptics.medium()
                     appState.updateEmailFlags(email, isStarred: !email.isStarred)
                 } label: {
                     Image(systemName: email.isStarred ? "star.fill" : "star")
                         .foregroundStyle(email.isStarred ? .orange : .primary)
+                        .symbolEffect(.bounce, value: email.isStarred)
                 }
                 .accessibilityLabel(email.isStarred ? "取消星标" : "加星标")
 
                 Button {
+                    Haptics.light()
                     appState.updateEmailFlags(email, isArchived: !email.isArchived)
                 } label: {
                     Image(systemName: email.isArchived ? "archivebox.fill" : "archivebox")
@@ -431,6 +484,7 @@ struct EmailDetailView: View {
                 .accessibilityLabel(email.isArchived ? "移回收件箱" : "归档")
 
                 Button {
+                    Haptics.medium()
                     appState.updateEmailFlags(email, isDeleted: !email.isDeleted)
                 } label: {
                     Image(systemName: "trash")
@@ -473,6 +527,7 @@ struct EmailDetailView: View {
     private var floatingAiActionBar: some View {
         HStack(spacing: 8) {
             Button {
+                Haptics.light()
                 appState.quickReplyEmail = email
             } label: {
                 Label("AI 帮写", systemImage: "wand.and.stars")
@@ -482,14 +537,19 @@ struct EmailDetailView: View {
                     .frame(minHeight: 40)
                     .background(Color.accentColor, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
 
             Button {
+                Haptics.light()
                 if translating { return }
                 if translation != nil && viewMode != .original {
-                    viewMode = .original
+                    withAnimation(reduceMotion ? nil : .miaoSpring) {
+                        viewMode = .original
+                    }
                 } else if translation != nil && viewMode == .original {
-                    viewMode = .translated
+                    withAnimation(reduceMotion ? nil : .miaoSpring) {
+                        viewMode = .translated
+                    }
                 } else {
                     Task { await runTranslation(lang: targetLang, force: false) }
                 }
@@ -508,10 +568,11 @@ struct EmailDetailView: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 40)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel("AI 翻译")
 
             Button {
+                Haptics.light()
                 appState.composeContext = .init(replyTo: email, replyAll: false, autoAi: false)
             } label: {
                 Label("回复", systemImage: "arrowshape.turn.up.left")
@@ -520,7 +581,7 @@ struct EmailDetailView: View {
                     .padding(.horizontal, 14)
                     .frame(minHeight: 40)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
         }
         .padding(6)
         .background(.ultraThinMaterial, in: Capsule())
@@ -531,17 +592,26 @@ struct EmailDetailView: View {
         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
+        .offset(y: barVisible ? 0 : 20)
+        .opacity(barVisible ? 1 : 0)
     }
 
     private func runTranslation(lang: TranslateTargetLang, force: Bool) async {
         translating = true
-        if viewMode == .original { viewMode = .translated }
+        if viewMode == .original {
+            withAnimation(reduceMotion ? nil : .miaoSpring) {
+                viewMode = .translated
+            }
+        }
         defer { translating = false }
 
         do {
             let result = try await appState.translateEmail(email, targetLang: lang, force: force)
-            translation = result
-            if viewMode == .original { viewMode = .translated }
+            Haptics.success()
+            withAnimation(reduceMotion ? nil : .miaoSpring) {
+                translation = result
+                if viewMode == .original { viewMode = .translated }
+            }
         } catch {
             if translation == nil { viewMode = .original }
             appState.showToast(error.localizedDescription, isError: true)
