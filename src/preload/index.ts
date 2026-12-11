@@ -9,6 +9,8 @@ import type {
   AiConfig,
   AiRule,
   AppPreferences,
+  Contact,
+  ContactInput,
   Draft,
   EmailListFilter,
   EmailListResult,
@@ -44,6 +46,15 @@ export const mailAgentApi = {
     configure: (enabled: boolean, time: string): Promise<ReportState> =>
       ipcRenderer.invoke('report:configure', enabled, time),
     preview: (): Promise<MailReport> => ipcRenderer.invoke('report:preview')
+  },
+  contacts: {
+    list: (limit?: number): Promise<Contact[]> => ipcRenderer.invoke('contacts:list', limit),
+    search: (query: string, limit?: number): Promise<Contact[]> =>
+      ipcRenderer.invoke('contacts:search', query, limit),
+    count: (): Promise<{ count: number }> => ipcRenderer.invoke('contacts:count'),
+    upsert: (input: ContactInput): Promise<Contact> => ipcRenderer.invoke('contacts:upsert', input),
+    remove: (email: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('contacts:delete', email),
+    rebuild: (): Promise<{ count: number }> => ipcRenderer.invoke('contacts:rebuild')
   },
   accounts: {
     list: (): Promise<Account[]> => ipcRenderer.invoke('accounts:list'),

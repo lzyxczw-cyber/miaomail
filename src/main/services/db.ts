@@ -15,6 +15,8 @@ import type {
   AiRule,
   AiTriageResult,
   AppPreferences,
+  Contact,
+  ContactInput,
   Draft,
   EmailAttachment,
   EmailListFilter,
@@ -31,6 +33,7 @@ import type {
 } from '@shared/types'
 import { decryptSecret, encryptSecret } from './secret'
 import { htmlToText, makeSnippet, toLikePattern } from './text'
+import { normalizeEmail, parseAddressList } from '@shared/addresses'
 import { removeEmailAttachments } from './attachments'
 
 type RowObject = Record<string, SqlValue>
@@ -199,6 +202,7 @@ export class DatabaseService {
     this.backfillVisibleText()
     this.normalizeFolderFlags()
     this.repairStuckSyncState()
+    this.ensureContactsBackfilled()
     this.flush()
   }
 
@@ -299,6 +303,17 @@ export class DatabaseService {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS contacts (
+        email TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        use_count INTEGER NOT NULL DEFAULT 1,
+        last_used_at TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'received'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_contacts_last_used ON contacts(last_used_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_contacts_use_count ON contacts(use_count DESC);
 
       CREATE TABLE IF NOT EXISTS action_logs (
         id TEXT PRIMARY KEY,
@@ -1512,6 +1527,151 @@ export class DatabaseService {
       createdAt: String(row.created_at),
       updatedAt: row.updated_at ? String(row.updated_at) : String(row.created_at)
     }
+  }
+
+
+  // MARK: - 通讯录
+
+  private mapContactRow(row: RowObject): Contact {
+    return {
+      email: String(row.email || ''),
+      name: String(row.name || ''),
+      useCount: Number(row.use_count || 0),
+      lastUsedAt: String(row.last_used_at || ''),
+      source: (String(row.source || 'received') as Contact['source']) || 'received'
+    }
+  }
+
+  /** 首次升级时用已有邮件补一份通讯录，之后只按新收发增量写入 */
+  private ensureContactsBackfilled(): void {
+    try {
+      if (this.getSettingRaw('contacts_backfilled') === '1') return
+      const existing = this.queryOne('SELECT COUNT(*) AS n FROM contacts')
+      const count = existing ? Number(existing.n || 0) : 0
+      if (count === 0) this.rebuildContactsFromEmails()
+      this.setSettingRaw('contacts_backfilled', '1')
+    } catch (err) {
+      console.warn('[db] 通讯录初始化失败', err)
+    }
+  }
+
+  private upsertContactRow(
+    email: string,
+    name: string,
+    source: Contact['source'],
+    at: string,
+    increment: number
+  ): void {
+    const normalized = normalizeEmail(email)
+    if (!normalized || !normalized.includes('@')) return
+    this.runSql(
+      'INSERT INTO contacts (email, name, use_count, last_used_at, source) VALUES (?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(email) DO UPDATE SET ' +
+        "name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE contacts.name END, " +
+        'use_count = contacts.use_count + ?, last_used_at = excluded.last_used_at, ' +
+        "source = CASE WHEN contacts.source = 'manual' THEN contacts.source ELSE excluded.source END",
+      [normalized, name || '', Math.max(1, increment), at, source, Math.max(0, increment)]
+    )
+  }
+
+  /** 记录一组地址（"张三 <a@b.com>, c@d.com"），用于发信后自动收录 */
+  recordContacts(rawAddresses: string | null | undefined, source: Contact['source'] = 'sent'): void {
+    const list = parseAddressList(rawAddresses)
+    if (list.length === 0) return
+    const at = new Date().toISOString()
+    for (const item of list) {
+      this.upsertContactRow(item.email, item.name, source, at, 1)
+    }
+  }
+
+  /** 记录单个地址，用于收信时自动收录发件人 */
+  recordContact(email: string, name: string, source: Contact['source'] = 'received'): void {
+    if (!email) return
+    this.upsertContactRow(email, name || '', source, new Date().toISOString(), 1)
+  }
+
+  listContacts(limit = 50): Contact[] {
+    const rows = this.queryAll(
+      'SELECT email, name, use_count, last_used_at, source FROM contacts ORDER BY use_count DESC, last_used_at DESC LIMIT ?',
+      [Math.max(1, Math.min(500, limit))]
+    )
+    return rows.map((row) => this.mapContactRow(row))
+  }
+
+  /** 联想搜索：邮箱前缀命中优先，其次按使用次数与最近使用排序 */
+  searchContacts(query: string, limit = 8): Contact[] {
+    const raw = String(query || '').trim().toLowerCase().replace(/[%_]/g, '')
+    const max = Math.max(1, Math.min(50, limit))
+    if (!raw) return this.listContacts(max)
+    const prefix = raw + '%'
+    const contains = '%' + raw + '%'
+    const rows = this.queryAll(
+      'SELECT email, name, use_count, last_used_at, source FROM contacts ' +
+        'WHERE lower(email) LIKE ? OR lower(name) LIKE ? ' +
+        'ORDER BY (lower(email) LIKE ?) DESC, (lower(name) LIKE ?) DESC, use_count DESC, last_used_at DESC LIMIT ?',
+      [contains, contains, prefix, prefix, max]
+    )
+    return rows.map((row) => this.mapContactRow(row))
+  }
+
+  countContacts(): number {
+    const row = this.queryOne('SELECT COUNT(*) AS n FROM contacts')
+    return row ? Number(row.n || 0) : 0
+  }
+
+  /** 手动添加/修改联系人（source 标记为 manual，后续自动收录不会覆盖名字来源） */
+  upsertContact(input: ContactInput): Contact {
+    const email = normalizeEmail(input.email)
+    if (!email || !email.includes('@')) throw new Error('邮箱地址格式不正确')
+    const name = String(input.name || '').trim()
+    this.upsertContactRow(email, name, 'manual', new Date().toISOString(), 0)
+    const row = this.queryOne('SELECT email, name, use_count, last_used_at, source FROM contacts WHERE email = ?', [email])
+    return row ? this.mapContactRow(row) : { email, name, useCount: 1, lastUsedAt: new Date().toISOString(), source: 'manual' }
+  }
+
+  deleteContact(email: string): void {
+    const normalized = normalizeEmail(email)
+    if (!normalized) return
+    this.runSql('DELETE FROM contacts WHERE email = ?', [normalized])
+  }
+
+  /** 从历史邮件重建通讯录（已存在的联系人保留名字与计数） */
+  rebuildContactsFromEmails(): number {
+    const rows = this.queryAll(
+      'SELECT from_name, from_address, to_addresses, cc_addresses, date FROM emails ORDER BY date DESC LIMIT 20000'
+    )
+    interface Agg {
+      name: string
+      count: number
+      last: string
+    }
+    const merged = new Map<string, Agg>()
+    const add = (email: string, name: string, date: string): void => {
+      const key = normalizeEmail(email)
+      if (!key || !key.includes('@')) return
+      const prev = merged.get(key)
+      if (prev) {
+        prev.count += 1
+        if (!prev.name && name) prev.name = name
+        if (date && date > prev.last) prev.last = date
+      } else {
+        merged.set(key, { name: name || '', count: 1, last: date || new Date().toISOString() })
+      }
+    }
+    for (const row of rows) {
+      const date = String(row.date || '')
+      add(String(row.from_address || ''), String(row.from_name || ''), date)
+      for (const item of parseAddressList(String(row.to_addresses || ''))) add(item.email, item.name, date)
+      for (const item of parseAddressList(String(row.cc_addresses || ''))) add(item.email, item.name, date)
+    }
+    for (const [email, info] of merged) {
+      this.runSql(
+        'INSERT INTO contacts (email, name, use_count, last_used_at, source) VALUES (?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(email) DO NOTHING',
+        [email, info.name, info.count, info.last, 'received']
+      )
+    }
+    return merged.size
   }
 
   listRules(): AiRule[] {

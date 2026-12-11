@@ -4,6 +4,7 @@ import DOMPurify from 'dompurify'
 import type { Account, Draft, EmailAttachment, EmailMessage } from '@shared/types'
 import { escapeHtml, htmlToText, plainTextToHtml } from '@shared/html'
 import { RichTextEditor } from './RichTextEditor'
+import { RecipientInput } from './RecipientInput'
 
 interface ComposeModalProps {
   accounts: Account[]
@@ -92,6 +93,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     const account = accounts.find((a) => a.id === (initialDraft?.accountId || defaultAccountId || replyToEmail?.accountId)) || accounts[0]
     return account?.email?.toLowerCase() || ''
   }, [accounts, defaultAccountId, initialDraft?.accountId, replyToEmail?.accountId])
+
+  const selfEmails = useMemo(() => accounts.map((a) => (a.email || '').toLowerCase()).filter(Boolean), [accounts])
 
   const initialRecipients = useMemo(() => {
     if (initialDraft) return { to: initialDraft.toAddresses, cc: initialDraft.ccAddresses, bcc: initialDraft.bccAddresses }
@@ -380,36 +383,36 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <label className="w-14 text-[12px] text-[var(--label-secondary)]">收件人</label>
-                <input
-                  type="text"
-                  required
+                <RecipientInput
                   value={to}
-                  onChange={(e) => setTo(e.target.value)}
+                  onChange={setTo}
+                  excludeEmails={selfEmails}
+                  required
+                  aria-label="收件人"
                   placeholder="recipient@example.com，多个地址用逗号分隔"
-                  className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
                 />
               </div>
               {showCc && (
                 <div className="flex items-center gap-2">
                   <label className="w-14 text-[12px] text-[var(--label-secondary)]">抄送</label>
-                  <input
-                    type="text"
+                  <RecipientInput
                     value={cc}
-                    onChange={(e) => setCc(e.target.value)}
+                    onChange={setCc}
+                    excludeEmails={selfEmails}
+                    aria-label="抄送"
                     placeholder="cc@example.com"
-                    className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
                   />
                 </div>
               )}
               {showBcc && (
                 <div className="flex items-center gap-2">
                   <label className="w-14 text-[12px] text-[var(--label-secondary)]">密送</label>
-                  <input
-                    type="text"
+                  <RecipientInput
                     value={bcc}
-                    onChange={(e) => setBcc(e.target.value)}
+                    onChange={setBcc}
+                    excludeEmails={selfEmails}
+                    aria-label="密送"
                     placeholder="bcc@example.com"
-                    className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
                   />
                 </div>
               )}

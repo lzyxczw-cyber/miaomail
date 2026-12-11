@@ -13,6 +13,7 @@ import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electr
 import type {
   AccountInput,
   AgentTarget,
+  ContactInput,
   AiCategory,
   AiConfig,
   AiRule,
@@ -148,6 +149,16 @@ export function registerIpcHandlers(
   ipcMain.handle('icloud:openFolder', () => icloudSync.openSyncFolder())
 
   // ---------- Accounts ----------
+  ipcMain.handle('contacts:list', (_e, limit?: number) => db.listContacts(limit))
+  ipcMain.handle('contacts:search', (_e, query: string, limit?: number) => db.searchContacts(query, limit))
+  ipcMain.handle('contacts:count', () => ({ count: db.countContacts() }))
+  ipcMain.handle('contacts:upsert', (_e, input: ContactInput) => db.upsertContact(input))
+  ipcMain.handle('contacts:delete', (_e, email: string) => {
+    db.deleteContact(email)
+    return { ok: true }
+  })
+  ipcMain.handle('contacts:rebuild', () => ({ count: db.rebuildContactsFromEmails() }))
+
   ipcMain.handle('accounts:list', () => db.listAccounts())
   ipcMain.handle('accounts:save', (_e, input: AccountInput) => {
     const saved = db.saveAccount(input)

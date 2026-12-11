@@ -226,6 +226,11 @@ export class MailService {
       aiProcessedAt: null
     })
 
+    if (result.created && folder !== 'Sent' && fromEntry?.address) {
+      // 收件人/发件人自动进通讯录；自己发出的邮件（Sent）不收录自己的地址
+      this.db.recordContact(fromEntry.address, fromEntry.name || '', 'received')
+    }
+
     const attachments = parsed.attachments || []
     if (attachments.length > 0) {
       const saved: EmailAttachment[] = []
@@ -657,6 +662,7 @@ export class MailService {
     if (account.smtpHost === 'smtp.demo.local') {
       const fakeId = `<demo-sent-${randomUUID()}@miaomail.local>`
       this.saveSentCopy(account, normalizedInput, fakeId)
+      this.recordOutgoingContacts(normalizedInput)
       if (normalizedInput.draftId) this.db.deleteDraft(normalizedInput.draftId)
       removeStagedAttachments(normalizedInput.attachments || [])
       this.db.logAction(actor, 'send_email', fakeId, `Demo send to ${normalizedInput.to}`)
@@ -691,11 +697,22 @@ export class MailService {
 
     const messageId = info.messageId || `<sent-${Date.now()}@${account.smtpHost}>`
     this.saveSentCopy(account, normalizedInput, messageId)
+    this.recordOutgoingContacts(normalizedInput)
     if (normalizedInput.draftId) this.db.deleteDraft(normalizedInput.draftId)
     removeStagedAttachments(normalizedInput.attachments || [])
     await this.appendToSent(account, normalizedInput, attachments, messageId)
     this.db.logAction(actor, 'send_email', messageId, `Sent to ${normalizedInput.to}: ${normalizedInput.subject}`)
     return { messageId }
+  }
+
+  /** 发信成功后把收件人/抄送/密送写入通讯录，供下次输入联想 */
+  private recordOutgoingContacts(input: SendEmailInput): void {
+    try {
+      const raw = [input.to, input.cc, input.bcc].filter(Boolean).join(', ')
+      this.db.recordContacts(raw, 'sent')
+    } catch (err) {
+      console.warn('[mail] 通讯录写入失败', err)
+    }
   }
 
   /** 发送成功后 APPEND 到服务器「已发送」，让其它客户端也能看到 */
