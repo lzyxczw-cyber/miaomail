@@ -95,7 +95,10 @@ function openExternalSafely(rawUrl: string): void {
   try {
     const parsed = new URL(rawUrl)
     if (['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
+      console.info('[link] 用系统浏览器打开', rawUrl)
       void shell.openExternal(rawUrl)
+    } else {
+      console.warn('[link] 忽略不支持的协议', parsed.protocol, rawUrl)
     }
   } catch {
     // 非法 URL 直接忽略
@@ -174,23 +177,21 @@ function createWindow(): BrowserWindow {
     win.show()
   })
 
+  // 邮件正文渲染在 sandbox iframe 里：target=_blank 的链接会走到 window.open 处理器
   win.webContents.setWindowOpenHandler((details) => {
-    openExternalSafely(details.url)
+    if (details.url && details.url !== 'about:blank') {
+      openExternalSafely(details.url)
+    }
     return { action: 'deny' }
   })
 
-  // 邮件正文里的链接不允许在应用内导航：一律交给系统浏览器
-  // （will-frame-navigate 在部分 Electron 版本的类型定义里缺失，这里按运行时签名处理）
-  const webContents = win.webContents as unknown as {
-    on(event: string, listener: (...args: unknown[]) => void): void
-  }
-  webContents.on('will-frame-navigate', (...args: unknown[]) => {
-    const event = args[0] as { preventDefault?: () => void } | undefined
-    const details = args[1] as { url?: string } | string | undefined
-    const target = typeof details === 'string' ? details : details?.url
-    if (!target) return
-    if (isInternalUrl(target)) return
-    event?.preventDefault?.()
+  // 邮件正文里的链接不允许在应用内导航：一律交给系统浏览器。
+  // 注意：Electron 36 的 will-frame-navigate 只回调一个 event 对象（含 url / preventDefault），
+  // 之前的写法按 (event, details) 取参会拿不到 url，导致 iframe 里的链接点击被静默丢弃。
+  win.webContents.on('will-frame-navigate', (event) => {
+    const target = (event as { url?: string }).url
+    if (!target || isInternalUrl(target)) return
+    event.preventDefault()
     openExternalSafely(target)
   })
 

@@ -67,6 +67,31 @@ interface EmailDetailProps {
   onReplyAi: (email: EmailMessage) => void
 }
 
+/**
+ * 把正文里的链接统一成 target=_blank（sandbox iframe 内没有脚本，只能靠主进程的
+ * window.open / will-frame-navigate 拦截后再用系统浏览器打开）；非 http(s)/mailto 的
+ * 链接直接去掉 href，避免点到奇怪协议。
+ */
+function normalizeLinks(html: string): string {
+  try {
+    const doc = new DOMParser().parseFromString('<div id="mm-root">' + html + '</div>', 'text/html')
+    const root = doc.getElementById('mm-root')
+    if (!root) return html
+    root.querySelectorAll('a').forEach((anchor) => {
+      const href = (anchor.getAttribute('href') || '').trim()
+      if (!/^(https?:|mailto:)/i.test(href)) {
+        anchor.removeAttribute('href')
+        return
+      }
+      anchor.setAttribute('target', '_blank')
+      anchor.setAttribute('rel', 'noopener noreferrer')
+    })
+    return root.innerHTML
+  } catch {
+    return html
+  }
+}
+
 /** 用 DOMPurify 净化 + 追加只读 CSP，双重阻断脚本、表单与远程资源 */
 function buildHtmlDocument(rawHtml: string, allowRemoteImages: boolean): string {
   const clean = DOMPurify.sanitize(rawHtml, {
@@ -74,6 +99,8 @@ function buildHtmlDocument(rawHtml: string, allowRemoteImages: boolean): string 
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'autofocus', 'srcset', 'ping'],
     ALLOW_UNKNOWN_PROTOCOLS: false
   })
+
+  const body = normalizeLinks(clean)
 
   const csp = allowRemoteImages
     ? "default-src 'none'; img-src data: http: https:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
@@ -96,11 +123,11 @@ function buildHtmlDocument(rawHtml: string, allowRemoteImages: boolean): string 
     word-break: break-word;
   }
   img { max-width: 100%; height: auto; }
-  a { color: #df6e1b; }
+  a { color: #df6e1b; text-decoration: underline; cursor: pointer; }
   pre, code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 </style>
 </head>
-<body>${clean}</body>
+<body>${body}</body>
 </html>`
 }
 

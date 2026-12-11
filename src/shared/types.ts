@@ -57,6 +57,21 @@ export interface AccountInput {
   password?: string
 }
 
+/** 通讯录联系人：来自收发邮件自动积累，也可手动添加 */
+export interface Contact {
+  email: string
+  name: string
+  /** 累计出现次数，用于联想排序 */
+  useCount: number
+  lastUsedAt: string
+  source: 'sent' | 'received' | 'manual'
+}
+
+export interface ContactInput {
+  email: string
+  name?: string
+}
+
 export interface EmailAttachment {
   /** 稳定的附件标识（用于下载/打开） */
   id: string
