@@ -10,3 +10,6 @@ dist/
 ios/build/
 **/xcuserdata/
 *.xcuserstate
+
+ios/build-device/
+*.tsbuildinfo

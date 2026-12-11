@@ -21,6 +21,8 @@ struct AccountEditorView: View {
     @State private var testing: Bool = false
     @State private var saving: Bool = false
     @State private var feedback: (ok: Bool, text: String)? = nil
+    @State private var saveError: String? = nil
+    @State private var loadingInitial = false
 
     private var preset: MailProviderPreset {
         AppPresets.preset(for: provider)
@@ -36,6 +38,9 @@ struct AccountEditorView: View {
                         }
                     }
                     .onChange(of: provider) { _, newProvider in
+                        // loadInitial() assigns the stored provider; do not wipe the
+                        // user's hosts/ports when the sheet is merely opening.
+                        guard !loadingInitial else { return }
                         applyPreset(AppPresets.preset(for: newProvider))
                     }
                 }
@@ -90,21 +95,36 @@ struct AccountEditorView: View {
 
                 Section {
                     DisclosureGroup("高级服务器设置（IMAP / SMTP）", isExpanded: $showAdvanced) {
-                        TextField("登录用户名（通常同邮箱）", text: $username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("IMAP 主机", text: $imapHost)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("IMAP 端口", text: $imapPort)
-                            .keyboardType(.numberPad)
+                        LabeledContent("用户名") {
+                            TextField("通常同邮箱", text: $username)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .multilineTextAlignment(.trailing)
+                        }
+                        LabeledContent("IMAP 主机") {
+                            TextField("imap.example.com", text: $imapHost)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .multilineTextAlignment(.trailing)
+                        }
+                        LabeledContent("IMAP 端口") {
+                            TextField("993", text: $imapPort)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                        }
                         Toggle("IMAP SSL/TLS", isOn: $imapSecure)
 
-                        TextField("SMTP 主机", text: $smtpHost)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("SMTP 端口", text: $smtpPort)
-                            .keyboardType(.numberPad)
+                        LabeledContent("SMTP 主机") {
+                            TextField("smtp.example.com", text: $smtpHost)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .multilineTextAlignment(.trailing)
+                        }
+                        LabeledContent("SMTP 端口") {
+                            TextField("465", text: $smtpPort)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                        }
                         Toggle("SMTP SSL（关闭为 STARTTLS）", isOn: $smtpSecure)
                     }
                 }
@@ -119,6 +139,14 @@ struct AccountEditorView: View {
                         }
                     }
                     .disabled(testing || email.trimmingCharacters(in: .whitespaces).isEmpty || imapHost.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+
+                if let saveError {
+                    Section {
+                        Label(saveError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 if let feedback {
@@ -150,6 +178,7 @@ struct AccountEditorView: View {
     }
 
     private func loadInitial() {
+        loadingInitial = true
         if let acc = editingAccount {
             email = acc.email
             name = acc.name
@@ -167,6 +196,7 @@ struct AccountEditorView: View {
         } else {
             applyPreset(AppPresets.preset(for: provider))
         }
+        DispatchQueue.main.async { loadingInitial = false }
     }
 
     private func applyPreset(_ p: MailProviderPreset) {
@@ -232,10 +262,15 @@ struct AccountEditorView: View {
 
     private func save() async {
         saving = true
+        saveError = nil
         defer { saving = false }
-        let saved = await appState.saveAccount(buildInput())
-        if saved != nil {
+        let result = await appState.saveAccount(buildInput())
+        if result.account != nil {
             dismiss()
+        } else {
+            // Show the failure inside the sheet; a toast on the root view would be
+            // hidden behind this modal and the user would see nothing happen.
+            saveError = result.error ?? "保存失败，请稍后重试"
         }
     }
 }

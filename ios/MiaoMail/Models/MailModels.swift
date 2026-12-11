@@ -131,6 +131,20 @@ enum AiPriority: String, Codable, CaseIterable {
     }
 }
 
+struct MailAttachment: Codable, Equatable, Hashable, Identifiable {
+    var name: String
+    var mimeType: String
+    var sizeBytes: Int
+
+    var id: String { name + "|" + mimeType + "|" + String(sizeBytes) }
+
+    var displaySize: String {
+        if sizeBytes >= 1_048_576 { return String(format: "%.1f MB", Double(sizeBytes) / 1_048_576) }
+        if sizeBytes >= 1_024 { return String(format: "%.0f KB", Double(sizeBytes) / 1_024) }
+        return "\(sizeBytes) B"
+    }
+}
+
 struct EmailMessage: Identifiable, Codable, Equatable, Hashable {
     var id: String
     var accountId: String
@@ -147,6 +161,8 @@ struct EmailMessage: Identifiable, Codable, Equatable, Hashable {
     var snippet: String
     var textBody: String
     var htmlBody: String
+    /// nil (rather than []) so that payloads written by older builds still decode.
+    var attachments: [MailAttachment]? = nil
     var date: String
     var isRead: Bool
     var isStarred: Bool
@@ -326,6 +342,21 @@ enum TranslateTargetLang: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct HtmlTranslationSegment: Codable, Equatable, Hashable {
+    var id: Int
+    var source: String
+    var target: String
+}
+
+struct HtmlTranslationCache: Codable, Equatable {
+    var version: Int
+    var htmlHash: String
+    var skipped: Int
+    var truncated: Bool?
+    var translatedSubject: String?
+    var segments: [HtmlTranslationSegment]
+}
+
 struct EmailTranslationResult: Codable, Equatable {
     var emailId: String
     var targetLang: TranslateTargetLang
@@ -334,6 +365,36 @@ struct EmailTranslationResult: Codable, Equatable {
     var translatedBody: String
     var truncated: Bool
     var translatedAt: String
+    var html: HtmlTranslationCache? = nil
+}
+
+struct ComposeAttachment: Identifiable, Codable, Equatable, Hashable {
+    var id: String
+    var filename: String
+    var mimeType: String
+    var sizeBytes: Int
+    var localPath: String
+
+    var displaySize: String {
+        if sizeBytes >= 1_048_576 { return String(format: "%.1f MB", Double(sizeBytes) / 1_048_576) }
+        if sizeBytes >= 1_024 { return String(format: "%.0f KB", Double(sizeBytes) / 1_024) }
+        return "\(sizeBytes) B"
+    }
+}
+
+struct MailDraft: Identifiable, Codable, Equatable, Hashable {
+    var id: String
+    var accountId: String
+    var toAddresses: String
+    var ccAddresses: String
+    var bccAddresses: String
+    var subject: String
+    var bodyText: String
+    var bodyHtml: String
+    var inReplyToEmailId: String?
+    var createdBy: String
+    var attachments: [ComposeAttachment]
+    var updatedAt: String
 }
 
 enum MailFolderFilter: Hashable, Identifiable {
@@ -403,6 +464,9 @@ struct ChatTurn: Identifiable, Equatable {
 }
 
 enum DateFormatting {
+    private static let cacheLock = NSLock()
+    private static var parsedCache: [String: Date] = [:]
+
     private static let isoWithFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -415,6 +479,35 @@ enum DateFormatting {
         return f
     }()
 
+    private static let timeShortFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let monthDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M/d"
+        return f
+    }()
+
+    private static let fullDisplayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
+
+    private static let todayHeaderFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"
+        return f
+    }()
+
     static func nowISO() -> String {
         isoWithFractional.string(from: Date())
     }
@@ -423,24 +516,49 @@ enum DateFormatting {
         isoWithFractional.string(from: date)
     }
 
+    static var isoParserFractional: ISO8601DateFormatter { isoWithFractional }
+    static var isoParserStandard: ISO8601DateFormatter { isoStandard }
+
     static func parseISO(_ string: String) -> Date? {
-        isoWithFractional.date(from: string) ?? isoStandard.date(from: string)
+        guard !string.isEmpty else { return nil }
+        cacheLock.lock()
+        if let cached = parsedCache[string] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        guard let parsed = isoWithFractional.date(from: string) ?? isoStandard.date(from: string) else {
+            return nil
+        }
+
+        cacheLock.lock()
+        if parsedCache.count > 2000 {
+            parsedCache.removeAll(keepingCapacity: true)
+        }
+        parsedCache[string] = parsed
+        cacheLock.unlock()
+        return parsed
+    }
+
+    static func todayHeaderString(_ date: Date = Date()) -> String {
+        todayHeaderFormatter.string(from: date)
     }
 
     static func shortRelative(_ iso: String) -> String {
         guard let date = parseISO(iso) else { return "" }
         let cal = Calendar.current
         if cal.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
+            return timeShortFormatter.string(from: date)
         }
         if cal.isDateInYesterday(date) {
             return "昨天"
         }
-        return date.formatted(.dateTime.month().day())
+        return monthDayFormatter.string(from: date)
     }
 
     static func fullDisplay(_ iso: String) -> String {
         guard let date = parseISO(iso) else { return iso }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        return fullDisplayFormatter.string(from: date)
     }
 }

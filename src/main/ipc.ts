@@ -20,6 +20,8 @@ import type {
   AppPreferences,
   EmailListFilter,
   EmailMessage,
+  EmailTranslationResult,
+  HtmlTranslationBatchRequest,
   ICloudSyncConfig,
   McpConfig,
   SendEmailInput,
@@ -36,6 +38,52 @@ import { removeStagedAttachments, resolveAttachmentPath, stageOutgoingAttachment
 export interface IpcRuntimeHooks {
   updateDockBadge: () => void
   openEmailInWindow: (emailId: string) => void
+}
+
+const TRANSLATE_TARGET_LANGS: TranslateTargetLang[] = ['zh-CN', 'en', 'ja', 'ko', 'zh-TW', 'fr', 'de', 'es']
+const MAX_HTML_TRANSLATION_SEGMENTS = 4000
+
+/** 渲染进程回传的译文写入本地库前做边界检查，避免异常数据撑爆数据库 */
+function sanitizeTranslationResult(input: EmailTranslationResult): EmailTranslationResult {
+  const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.slice(0, max) : '')
+  const emailId = text(input?.emailId, 200).trim()
+  if (!emailId) throw new Error('缺少邮件 ID')
+  const targetLang = input?.targetLang
+  if (!TRANSLATE_TARGET_LANGS.includes(targetLang)) throw new Error('不支持的目标语言')
+
+  const rawHtml = input?.html
+  const rawSegments = rawHtml && Array.isArray(rawHtml.segments) ? rawHtml.segments : []
+  const segments = rawSegments
+    .filter((item) => item && Number.isFinite(Number(item.id)) && typeof item.target === 'string' && item.target)
+    .slice(0, MAX_HTML_TRANSLATION_SEGMENTS)
+    .map((item) => ({
+      id: Number(item.id),
+      source: text(item.source, 20000),
+      target: text(item.target, 20000)
+    }))
+  const htmlHash = text(rawHtml?.htmlHash, 128)
+  const html =
+    rawHtml && htmlHash && segments.length > 0
+      ? {
+          version: Number.isFinite(Number(rawHtml.version)) ? Number(rawHtml.version) : 1,
+          htmlHash,
+          skipped: Math.max(0, Math.trunc(Number(rawHtml.skipped) || 0)),
+          truncated: Boolean(rawHtml.truncated),
+          translatedSubject: text(rawHtml.translatedSubject, 1000) || undefined,
+          segments
+        }
+      : undefined
+
+  return {
+    emailId,
+    targetLang,
+    detectedSourceLang: text(input?.detectedSourceLang, 40) || undefined,
+    translatedSubject: text(input?.translatedSubject, 1000),
+    translatedBody: text(input?.translatedBody, 200000),
+    truncated: Boolean(input?.truncated),
+    translatedAt: text(input?.translatedAt, 40) || new Date().toISOString(),
+    html
+  }
 }
 
 export function registerIpcHandlers(
@@ -481,6 +529,16 @@ export function registerIpcHandlers(
     'ai:translateEmail',
     (_e, emailId: string, targetLang: TranslateTargetLang, force?: boolean) =>
       ai.translateEmail(emailId, targetLang, { force: Boolean(force) })
+  )
+  ipcMain.handle(
+    'ai:translateHtmlBatch',
+    (_e, targetLang: TranslateTargetLang, request: HtmlTranslationBatchRequest) => {
+      if (!TRANSLATE_TARGET_LANGS.includes(targetLang)) throw new Error('不支持的目标语言')
+      return ai.translateHtmlBatch(targetLang, request)
+    }
+  )
+  ipcMain.handle('ai:saveHtmlTranslation', (_e, result: EmailTranslationResult) =>
+    db.saveEmailTranslation(sanitizeTranslationResult(result))
   )
 
   // ---------- AI Rules ----------

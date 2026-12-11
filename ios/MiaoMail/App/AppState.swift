@@ -3,6 +3,22 @@ import BackgroundTasks
 import SwiftUI
 import UserNotifications
 
+enum AppTab: Hashable {
+    case today
+    case inbox
+    case assistant
+    case mailboxes
+}
+
+struct ActionItemEntry: Identifiable, Hashable {
+    var id: String
+    var emailId: String
+    var sender: String
+    var subject: String
+    var text: String
+    var isCompleted: Bool
+}
+
 enum SidebarDestination: Hashable {
     case folder(MailFolderFilter)
     case account(String)
@@ -13,11 +29,29 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     private let store = LocalStore()
 
     @Published var accounts: [Account] = []
-    @Published var emails: [EmailMessage] = []
+
+    /// Accounts shown in the UI. Deleted accounts stay in "accounts" as tombstones so
+    /// iCloud sync can propagate the deletion instead of resurrecting them.
+    var activeAccounts: [Account] {
+        accounts.filter { $0.deletedAt == nil }
+    }
+    @Published var emails: [EmailMessage] = [] {
+        didSet { rebuildEmailCaches() }
+    }
+    @Published var drafts: [MailDraft] = []
     @Published var rules: [AiRule] = []
     @Published var aiConfig: AiConfig = .default
     @Published var preferences: AppPreferences = .default
     @Published var icloudConfig: ICloudSyncConfig = .default
+
+    @Published var selectedTab: AppTab = .today
+    @Published var completedActionKeys: Set<String> = [] {
+        didSet { rebuildActionItemsCache() }
+    }
+    @Published var chatTurns: [ChatTurn] = []
+    @Published var pendingAssistantPrompt: String? = nil
+    @Published var quickReplyEmail: EmailMessage? = nil
+    @Published var deepLinkEmailId: String? = nil
 
     @Published var preferredCompactColumn: NavigationSplitViewColumn = .sidebar
     @Published var sidebarSelection: SidebarDestination? = nil
@@ -49,11 +83,23 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         var replyTo: EmailMessage?
         var replyAll: Bool = false
         var forwardOf: EmailMessage?
+        var draft: MailDraft? = nil
         var autoAi: Bool = false
+        var initialBody: String? = nil
     }
 
     private var translationCache: [String: EmailTranslationResult] = [:]
     private var toastDismissTask: Task<Void, Never>?
+
+    private(set) var sortedEmails: [EmailMessage] = []
+    private(set) var activeInboxEmails: [EmailMessage] = []
+    private(set) var todayNeedsReplyEmails: [EmailMessage] = []
+    private(set) var todayHighPriorityEmails: [EmailMessage] = []
+    private(set) var quietArchivedEmails: [EmailMessage] = []
+    private(set) var allActionItems: [ActionItemEntry] = []
+    private(set) var untriagedInboxCount: Int = 0
+    private(set) var totalInboxUnreadCount: Int = 0
+    private(set) var folderCounts: [MailFolderFilter: Int] = [:]
 
     override init() {
         super.init()
@@ -68,6 +114,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         preferences = store.loadPreferences()
         icloudConfig = store.loadICloudConfig()
         translationCache = store.loadTranslations()
+        completedActionKeys = store.loadCompletedActionKeys()
+        drafts = store.loadDrafts()
 
         // Ensure keychain presence matches account.hasPassword and auto-repair truncated usernames from Build <= 2
         var repairedAccount = false
@@ -95,49 +143,188 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         }
     }
 
-    // MARK: - Filtered Views & Counts
+    // MARK: - Filtered Views & Caches
+
+    private func rebuildEmailCaches() {
+        let sorted = emails.sorted { $0.parsedDate > $1.parsedDate }
+        sortedEmails = sorted
+
+        var activeInbox: [EmailMessage] = []
+        var needsReply: [EmailMessage] = []
+        var highPriority: [EmailMessage] = []
+        var quietArchived: [EmailMessage] = []
+        var untriaged = 0
+        var totalUnread = 0
+        var counts: [MailFolderFilter: Int] = [:]
+
+        for email in sorted {
+            let spam = email.isSpam
+            let deletedOrTrash = email.isDeleted || email.folder == "Trash"
+
+            if deletedOrTrash {
+                counts[.trash, default: 0] += 1
+                continue
+            }
+
+            if spam {
+                counts[.spam, default: 0] += 1
+                continue
+            }
+
+            if email.isStarred {
+                counts[.starred, default: 0] += 1
+            }
+
+            if email.folder == "Sent" {
+                counts[.sent, default: 0] += 1
+            }
+
+            if email.isArchived {
+                counts[.archive, default: 0] += 1
+            }
+
+            if let cat = email.aiCategory {
+                counts[.category(cat), default: 0] += 1
+            }
+
+            if email.isArchived || email.aiCategory == .newsletter || email.aiCategory == .notification {
+                quietArchived.append(email)
+            }
+
+            if !email.isArchived {
+                if !email.isRead {
+                    totalUnread += 1
+                    counts[.unread, default: 0] += 1
+                    if email.folder == "INBOX" {
+                        counts[.inbox, default: 0] += 1
+                    }
+                }
+                if email.aiNeedsReply {
+                    counts[.needsReply, default: 0] += 1
+                }
+                if email.folder == "INBOX" {
+                    activeInbox.append(email)
+                    if email.aiNeedsReply { needsReply.append(email) }
+                    if email.aiPriority == .high { highPriority.append(email) }
+                    if email.aiSummary == nil || email.aiSummary?.isEmpty == true {
+                        untriaged += 1
+                    }
+                }
+            }
+        }
+
+        activeInboxEmails = activeInbox
+        todayNeedsReplyEmails = needsReply
+        todayHighPriorityEmails = highPriority
+        quietArchivedEmails = quietArchived
+        untriagedInboxCount = untriaged
+        totalInboxUnreadCount = totalUnread
+        folderCounts = counts
+        rebuildActionItemsCache()
+    }
+
+    private func rebuildActionItemsCache() {
+        var entries: [ActionItemEntry] = []
+        for mail in activeInboxEmails where !mail.aiActionItems.isEmpty {
+            for item in mail.aiActionItems {
+                let cleaned = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else { continue }
+                let key = Self.actionItemKey(emailId: mail.id, item: cleaned)
+                entries.append(
+                    ActionItemEntry(
+                        id: key,
+                        emailId: mail.id,
+                        sender: mail.senderDisplay,
+                        subject: mail.subject,
+                        text: cleaned,
+                        isCompleted: completedActionKeys.contains(key)
+                    )
+                )
+            }
+        }
+        allActionItems = entries.sorted { lhs, rhs in
+            if lhs.isCompleted != rhs.isCompleted { return !lhs.isCompleted }
+            return false
+        }
+    }
 
     var visibleEmails: [EmailMessage] {
-        let base = emails.filter { email in
-            if let accId = selectedAccountId, email.accountId != accId { return false }
+        filteredEmails(
+            folder: selectedFolder,
+            accountId: selectedAccountId,
+            unreadOnly: unreadOnly,
+            searchText: searchText
+        )
+    }
+
+    func filteredEmails(
+        folder: MailFolderFilter,
+        accountId: String?,
+        unreadOnly: Bool,
+        searchText: String
+    ) -> [EmailMessage] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        return sortedEmails.filter { email in
+            if let accId = accountId, email.accountId != accId { return false }
             if unreadOnly && email.isRead { return false }
 
-            switch selectedFolder {
+            let matchesFolder: Bool
+            switch folder {
             case .inbox:
-                return !email.isDeleted && !email.isArchived && !email.isSpam && email.folder == "INBOX"
+                matchesFolder = !email.isDeleted && !email.isArchived && !email.isSpam && email.folder == "INBOX"
             case .unread:
-                return !email.isDeleted && !email.isArchived && !email.isSpam && !email.isRead
+                matchesFolder = !email.isDeleted && !email.isArchived && !email.isSpam && !email.isRead
             case .starred:
-                return !email.isDeleted && email.isStarred
+                matchesFolder = !email.isDeleted && email.isStarred
             case .needsReply:
-                return !email.isDeleted && !email.isArchived && !email.isSpam && email.aiNeedsReply
+                matchesFolder = !email.isDeleted && !email.isArchived && !email.isSpam && email.aiNeedsReply
             case .archive:
-                return !email.isDeleted && !email.isSpam && email.isArchived
+                matchesFolder = !email.isDeleted && !email.isSpam && email.isArchived
             case .sent:
-                return !email.isDeleted && email.folder == "Sent"
+                matchesFolder = !email.isDeleted && email.folder == "Sent"
             case .spam:
-                return !email.isDeleted && email.isSpam
+                matchesFolder = !email.isDeleted && email.isSpam
             case .trash:
-                return email.isDeleted || email.folder == "Trash"
+                matchesFolder = email.isDeleted || email.folder == "Trash"
             case .category(let cat):
-                return !email.isDeleted && !email.isSpam && email.aiCategory == cat
+                matchesFolder = !email.isDeleted && !email.isSpam && email.aiCategory == cat
             }
+            guard matchesFolder else { return false }
+            if query.isEmpty { return true }
+            return email.subject.lowercased().contains(query)
+                || email.fromName.lowercased().contains(query)
+                || email.fromAddress.lowercased().contains(query)
+                || (email.aiSummary?.lowercased().contains(query) ?? false)
+                || email.textBody.lowercased().contains(query)
         }
+    }
 
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered: [EmailMessage]
-        if query.isEmpty {
-            filtered = base
+    static func actionItemKey(emailId: String, item: String) -> String {
+        "\(emailId)::\(item)"
+    }
+
+    func toggleActionItem(key: String) {
+        if completedActionKeys.contains(key) {
+            completedActionKeys.remove(key)
         } else {
-            filtered = base.filter { email in
-                email.subject.lowercased().contains(query)
-                    || email.fromName.lowercased().contains(query)
-                    || email.fromAddress.lowercased().contains(query)
-                    || (email.aiSummary?.lowercased().contains(query) ?? false)
-                    || email.textBody.lowercased().contains(query)
-            }
+            completedActionKeys.insert(key)
         }
-        return filtered.sorted { $0.parsedDate > $1.parsedDate }
+        store.saveCompletedActionKeys(completedActionKeys)
+    }
+
+    func askAssistant(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            pendingAssistantPrompt = trimmed
+        }
+        selectedTab = .assistant
+    }
+
+    func openInboxWithFilter(_ filter: MailFolderFilter) {
+        selectedAccountId = nil
+        selectedFolder = filter
+        selectedTab = .inbox
     }
 
     var selectedEmail: EmailMessage? {
@@ -146,7 +333,10 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     }
 
     func count(for filter: MailFolderFilter) -> Int {
-        emails.filter { email in
+        if selectedAccountId == nil {
+            return folderCounts[filter] ?? 0
+        }
+        return emails.filter { email in
             if let accId = selectedAccountId, email.accountId != accId { return false }
             switch filter {
             case .inbox:
@@ -169,10 +359,6 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 return !email.isDeleted && !email.isSpam && email.aiCategory == cat
             }
         }.count
-    }
-
-    var totalInboxUnreadCount: Int {
-        emails.filter { !$0.isDeleted && !$0.isArchived && !$0.isSpam && !$0.isRead }.count
     }
 
     // MARK: - Notifications & Badge
@@ -242,6 +428,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             selectedFolder = .inbox
         }
         selectedEmailId = email.id
+        deepLinkEmailId = email.id
+        selectedTab = .inbox
         sidebarSelection = .folder(selectedFolder)
         preferredCompactColumn = .detail
         markEmailReadIfNeeded(email)
@@ -280,6 +468,11 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     // MARK: - Toast
 
     func showToast(_ text: String, isError: Bool = false) {
+        if isError {
+            Haptics.error()
+        } else {
+            Haptics.success()
+        }
         toastDismissTask?.cancel()
         toastMessage = ToastItem(text: text, isError: isError)
         toastDismissTask = Task {
@@ -308,7 +501,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         showToast("已载入 \(demoMails.count) 封演示邮件，可直接体验 AI 摘要与翻译")
     }
 
-    func saveAccount(_ input: AccountInput) async -> Account? {
+    func saveAccount(_ input: AccountInput) async -> (account: Account?, error: String?) {
         let now = DateFormatting.nowISO()
         let isEditing = input.id != nil
         let targetId = input.id ?? UUID().uuidString
@@ -325,8 +518,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 try KeychainService.saveSecret(cleanPassword, forKey: KeychainService.accountPasswordKey(accountId: targetId))
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
-            return nil
+            return (nil, "无法把授权码写入 iOS 钥匙串：" + error.localizedDescription)
         }
 
         let hasStoredSecret = !cleanPassword.isEmpty
@@ -357,6 +549,9 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
         if let idx = accounts.firstIndex(where: { $0.id == targetId }) {
             accounts[idx] = account
+        } else if let idx = accounts.firstIndex(where: { $0.deletedAt != nil && $0.email.caseInsensitiveCompare(account.email) == .orderedSame }) {
+            // Re-adding an address that was previously deleted revives the tombstone.
+            accounts[idx] = account
         } else {
             accounts.append(account)
         }
@@ -369,12 +564,18 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         } else {
             showToast("账号已更新")
         }
-        return account
+        return (account, nil)
     }
 
     func deleteAccount(_ account: Account) {
         KeychainService.deleteSecret(forKey: KeychainService.accountPasswordKey(accountId: account.id))
-        accounts.removeAll { $0.id == account.id }
+        if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
+            // Keep a tombstone (deletedAt) so iCloud sync propagates the deletion instead
+            // of re-adding the account on the next merge.
+            accounts[idx].deletedAt = DateFormatting.nowISO()
+            accounts[idx].updatedAt = accounts[idx].deletedAt ?? DateFormatting.nowISO()
+            accounts[idx].hasPassword = false
+        }
         emails.removeAll { $0.accountId == account.id }
         if selectedAccountId == account.id { selectedAccountId = nil }
         if let selId = selectedEmailId, !emails.contains(where: { $0.id == selId }) {
@@ -390,31 +591,60 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func syncAllAccounts() async {
         guard !isSyncing else { return }
-        let realAccounts = accounts.filter { !$0.isDemo }
+        let realAccounts = activeAccounts.filter { !$0.isDemo }
         if realAccounts.isEmpty {
-            showToast(accounts.isEmpty ? "请先添加邮箱或载入演示收件箱" : "演示收件箱无需网络同步")
+            showToast(activeAccounts.isEmpty ? "请先添加邮箱或载入演示收件箱" : "演示收件箱无需网络同步")
             return
         }
         isSyncing = true
         defer { isSyncing = false }
 
         var totalFetched = 0
-        var lastErr: String?
+        var succeeded = 0
+        var failures: [(email: String, reason: String)] = []
+        var missingAuth: [String] = []
+
         for acc in realAccounts {
-            let fetched = await syncSingleInternal(accountId: acc.id)
-            totalFetched += fetched.count
-            if let err = fetched.error { lastErr = err }
+            // Do not treat "no app password saved yet" as a sync failure: those accounts
+            // are listed separately so one broken account cannot mask the others' result.
+            guard acc.hasPassword else {
+                missingAuth.append(acc.email)
+                continue
+            }
+            let result = await syncSingleInternal(accountId: acc.id)
+            totalFetched += result.count
+            if let err = result.error {
+                failures.append((acc.email, err))
+            } else {
+                succeeded += 1
+            }
         }
         refreshNotificationBadge()
-        if let lastErr {
-            showToast(lastErr, isError: true)
-        } else {
-            showToast("同步完成：新拉取 \(totalFetched) 封邮件")
+
+        if succeeded == 0 && failures.isEmpty && !missingAuth.isEmpty {
+            showToast("有 " + String(missingAuth.count) + " 个账号缺少授权码，请编辑账号补充后再同步", isError: true)
+            return
         }
+        if failures.isEmpty && missingAuth.isEmpty {
+            showToast("同步完成：新拉取 " + String(totalFetched) + " 封邮件")
+            return
+        }
+
+        var parts: [String] = []
+        if succeeded > 0 {
+            parts.append("已同步 " + String(succeeded) + " 个账号、新拉取 " + String(totalFetched) + " 封")
+        }
+        if let firstFailure = failures.first {
+            parts.append(String(failures.count) + " 个账号同步失败：" + firstFailure.reason)
+        }
+        if !missingAuth.isEmpty {
+            parts.append(String(missingAuth.count) + " 个账号缺少授权码")
+        }
+        showToast(parts.joined(separator: "；"), isError: !failures.isEmpty)
     }
 
     func syncAccount(id: String) async {
-        guard let account = accounts.first(where: { $0.id == id }) else { return }
+        guard let account = activeAccounts.first(where: { $0.id == id }) else { return }
         if account.isDemo {
             showToast("演示收件箱无需网络同步")
             return
@@ -455,16 +685,25 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 password: password,
                 existingEmails: emails
             )
-            emails = outcome.emails
+
+            // Merge into the *current* array instead of overwriting it: the user may have
+            // starred / archived / deleted / sent mail while this request was in flight.
+            emails = IMAPClient.mergeEmails(
+                current: emails,
+                newEmails: outcome.newEmails,
+                resetFolders: outcome.resetFolders,
+                accountId: account.id
+            )
             store.saveEmails(emails)
 
-            let now = DateFormatting.nowISO()
-            accounts[accIdx].lastSyncAt = now
-            accounts[accIdx].lastError = outcome.lastError
-            accounts[accIdx].syncStatus = outcome.failedFolders.isEmpty
-                ? .idle
-                : (outcome.failedFolders.contains("INBOX") ? .error : .partial)
-            store.saveAccounts(accounts)
+            if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
+                accounts[idx].lastSyncAt = DateFormatting.nowISO()
+                accounts[idx].lastError = outcome.lastError
+                accounts[idx].syncStatus = outcome.failedFolders.isEmpty
+                    ? .idle
+                    : (outcome.failedFolders.contains("INBOX") ? .error : .partial)
+                store.saveAccounts(accounts)
+            }
 
             if aiConfig.autoTriageOnSync && !outcome.newEmails.isEmpty && canUseAi {
                 for mail in outcome.newEmails.prefix(aiConfig.maxEmailsPerSync) where !mail.isSpam {
@@ -483,9 +722,11 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
             return (outcome.newEmails.count, outcome.lastError)
         } catch {
-            accounts[accIdx].syncStatus = .error
-            accounts[accIdx].lastError = error.localizedDescription
-            store.saveAccounts(accounts)
+            if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
+                accounts[idx].syncStatus = .error
+                accounts[idx].lastError = error.localizedDescription
+                store.saveAccounts(accounts)
+            }
             return (0, error.localizedDescription)
         }
     }
@@ -505,6 +746,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         isDeleted: Bool? = nil
     ) {
         guard let idx = emails.firstIndex(where: { $0.id == email.id }) else { return }
+        let wasArchived = emails[idx].isArchived
+        let wasDeleted = emails[idx].isDeleted
         if let isRead { emails[idx].isRead = isRead }
         if let isStarred { emails[idx].isStarred = isStarred }
         if let isArchived {
@@ -512,6 +755,12 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             emails[idx].triageUpdatedAt = DateFormatting.nowISO()
         }
         if let isDeleted { emails[idx].isDeleted = isDeleted }
+
+        // Archive / delete must also happen on the server, otherwise the message
+        // reappears on the next sync (and stays visible in webmail).
+        var moveTarget: String?
+        if isDeleted == true && !wasDeleted { moveTarget = "Trash" }
+        if isArchived == true && !wasArchived && moveTarget == nil { moveTarget = "Archive" }
 
         let updated = emails[idx]
         store.saveEmails(emails)
@@ -525,10 +774,55 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 try? await IMAPClient.pushFlags(account: account, password: pwd, email: updated)
             }
         }
+
+        if let target = moveTarget,
+           let account = accounts.first(where: { $0.id == updated.accountId }),
+           !account.isDemo,
+           let pwd = KeychainService.loadSecret(forKey: KeychainService.accountPasswordKey(accountId: account.id)) {
+            Task {
+                let moved = (try? await IMAPClient.moveMessage(
+                    account: account,
+                    password: pwd,
+                    email: updated,
+                    toAppFolder: target
+                )) ?? false
+                if !moved {
+                    let label = (target == "Trash") ? "移入回收站" : "归档"
+                    self.showToast("已在本地" + label + "，但服务器上没有对应文件夹，未能同步", isError: true)
+                }
+            }
+        }
     }
 
     func restoreFromSpam(_ email: EmailMessage) {
         guard let idx = emails.firstIndex(where: { $0.id == email.id }) else { return }
+        let account = accounts.first(where: { $0.id == email.accountId })
+
+        if let account, !account.isDemo,
+           let pwd = KeychainService.loadSecret(forKey: KeychainService.accountPasswordKey(accountId: account.id)) {
+            // A server-side move assigns a brand new UID, so drop the local copy and let
+            // the next sync re-fetch it from INBOX instead of rewriting folder+UID.
+            emails.remove(at: idx)
+            if selectedEmailId == email.id { selectedEmailId = nil }
+            store.saveEmails(emails)
+            refreshNotificationBadge()
+            Task {
+                let moved = (try? await IMAPClient.moveMessage(
+                    account: account,
+                    password: pwd,
+                    email: email,
+                    toAppFolder: "INBOX"
+                )) ?? false
+                if moved {
+                    showToast("已恢复到收件箱")
+                    await syncAccount(id: account.id)
+                } else {
+                    showToast("恢复失败：服务器上无法移动该邮件", isError: true)
+                }
+            }
+            return
+        }
+
         emails[idx].spamReason = ""
         emails[idx].isArchived = false
         emails[idx].folder = "INBOX"
@@ -538,17 +832,59 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         showToast("已恢复到收件箱")
     }
 
+    func saveDraft(_ draft: MailDraft) {
+        if let idx = drafts.firstIndex(where: { $0.id == draft.id }) {
+            drafts[idx] = draft
+        } else {
+            drafts.insert(draft, at: 0)
+        }
+        drafts.sort { $0.updatedAt > $1.updatedAt }
+        store.saveDrafts(drafts)
+        showToast("已保存到草稿箱")
+    }
+
+    func deleteDraft(id: String) {
+        if let idx = drafts.firstIndex(where: { $0.id == id }) {
+            for att in drafts[idx].attachments {
+                store.deleteComposeAttachment(at: att.localPath)
+            }
+            drafts.remove(at: idx)
+            store.saveDrafts(drafts)
+        }
+    }
+
+    func stageComposeAttachment(data: Data, filename: String, mimeType: String) throws -> ComposeAttachment {
+        try store.saveComposeAttachment(data: data, filename: filename, mimeType: mimeType)
+    }
+
+    func removeComposeAttachment(_ att: ComposeAttachment, draftId: String?) {
+        // Keep file if still referenced by saved draft on disk
+        if let draftId,
+           let savedDraft = drafts.first(where: { $0.id == draftId }),
+           savedDraft.attachments.contains(where: { $0.localPath == att.localPath }) {
+            return
+        }
+        store.deleteComposeAttachment(at: att.localPath)
+    }
+
     func sendEmail(
         accountId: String,
         to: String,
         cc: String,
+        bcc: String = "",
         subject: String,
         body: String,
-        inReplyTo: String?
+        htmlBody: String? = nil,
+        attachments: [ComposeAttachment] = [],
+        inReplyTo: String?,
+        draftId: String? = nil
     ) async throws {
         guard let account = accounts.first(where: { $0.id == accountId }) else {
             throw SMTPError.message("请选择发件邮箱账号")
         }
+        let mailAttachments: [MailAttachment]? = attachments.isEmpty
+            ? nil
+            : attachments.map { MailAttachment(name: $0.filename, mimeType: $0.mimeType, sizeBytes: $0.sizeBytes) }
         if account.isDemo {
             let sent = EmailMessage(
                 id: "sent-\(UUID().uuidString)",
@@ -565,7 +901,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 subject: subject,
                 snippet: String(body.prefix(150)),
                 textBody: body,
-                htmlBody: "",
+                htmlBody: htmlBody ?? "",
+                attachments: mailAttachments,
                 date: DateFormatting.nowISO(),
                 isRead: true,
                 isStarred: false,
@@ -582,6 +919,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             )
             emails.append(sent)
             store.saveEmails(emails)
+            if let draftId { deleteDraft(id: draftId) }
             showToast("演示邮件已放入「已发送」")
             return
         }
@@ -591,15 +929,25 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             throw SMTPError.message("该邮箱尚未保存授权码，请先编辑账号补充授权码")
         }
 
-        let msgId = try await SMTPClient.sendEmail(
+        let sent = try await SMTPClient.sendEmail(
             account: account,
             password: password,
             to: to,
             cc: cc,
+            bcc: bcc,
             subject: subject,
             body: body,
+            htmlBody: htmlBody,
+            attachments: attachments,
             inReplyTo: inReplyTo
         )
+        let msgId = sent.messageId
+
+        // Keep a copy in the server's Sent mailbox so the message survives a reinstall.
+        Task {
+            try? await IMAPClient.appendToSent(account: account, password: password, rawMessage: sent.rawMessage)
+        }
+
         let sentRecord = EmailMessage(
             id: "sent-\(UUID().uuidString)",
             accountId: account.id,
@@ -615,7 +963,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             subject: subject,
             snippet: String(body.prefix(150)),
             textBody: body,
-            htmlBody: "",
+            htmlBody: htmlBody ?? "",
+            attachments: mailAttachments,
             date: DateFormatting.nowISO(),
             isRead: true,
             isStarred: false,
@@ -632,6 +981,13 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         )
         emails.append(sentRecord)
         store.saveEmails(emails)
+        if let draftId {
+            deleteDraft(id: draftId)
+        } else {
+            for att in attachments {
+                store.deleteComposeAttachment(at: att.localPath)
+            }
+        }
         showToast("邮件已发送")
     }
 
@@ -640,7 +996,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     var canUseAi: Bool {
         if aiConfig.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         if aiConfig.isLocalEndpoint { return true }
-        return !currentAiApiKey().isEmpty
+        return aiConfig.hasApiKey
     }
 
     func currentAiApiKey() -> String {
@@ -747,6 +1103,12 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func cachedTranslation(emailId: String, targetLang: TranslateTargetLang) -> EmailTranslationResult? {
         translationCache[LocalStore.translationKey(emailId: emailId, targetLang: targetLang)]
+    }
+
+    func saveTranslation(_ result: EmailTranslationResult) {
+        let key = LocalStore.translationKey(emailId: result.emailId, targetLang: result.targetLang)
+        translationCache[key] = result
+        store.saveTranslations(translationCache)
     }
 
     func translateEmail(

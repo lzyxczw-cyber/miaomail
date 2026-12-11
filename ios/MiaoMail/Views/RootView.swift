@@ -2,36 +2,11 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var appState: AppState
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            NavigationSplitView(
-                columnVisibility: $columnVisibility,
-                preferredCompactColumn: $appState.preferredCompactColumn
-            ) {
-                SidebarView()
-            } content: {
-                EmailListView()
-            } detail: {
-                if let email = appState.selectedEmail {
-                    EmailDetailView(email: email)
-                } else {
-                    ContentUnavailableView {
-                        Label("喵邮", systemImage: "envelope.open")
-                    } description: {
-                        Text("选择一封邮件开始阅读，或点击左下角撰写新邮件")
-                    }
-                }
-            }
-            .onChange(of: appState.sidebarSelection) { _, newSelection in
-                appState.applySidebarSelection(newSelection)
-            }
-            .onChange(of: appState.selectedEmailId) { _, newId in
-                if newId != nil {
-                    appState.preferredCompactColumn = .detail
-                }
-            }
+            adaptableTabView
 
             if let toast = appState.toastMessage {
                 HStack(spacing: 8) {
@@ -46,11 +21,15 @@ struct RootView: View {
                 .background(toast.isError ? Color.red.opacity(0.92) : Color.black.opacity(0.85), in: Capsule())
                 .shadow(radius: 8, y: 4)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 16)
+                .padding(.bottom, 64)
+                .allowsHitTesting(false)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: appState.toastMessage)
+        .animation(reduceMotion ? nil : .miaoSpring, value: appState.toastMessage)
+        .onChange(of: appState.selectedTab) { _, _ in
+            Haptics.selection()
+        }
         .sheet(isPresented: $appState.showNewAccountSheet) {
             AccountEditorView(editingAccount: nil)
         }
@@ -60,11 +39,50 @@ struct RootView: View {
         .sheet(item: $appState.composeContext) { ctx in
             ComposeView(context: ctx)
         }
-        .sheet(isPresented: $appState.showChatSheet) {
-            InboxChatView()
+        .sheet(item: $appState.quickReplyEmail) { email in
+            QuickReplySheet(email: email)
         }
         .sheet(isPresented: $appState.showSettingsSheet) {
             SettingsView()
+        }
+    }
+
+    @ViewBuilder
+    private var adaptableTabView: some View {
+        if #available(iOS 18.0, *) {
+            baseTabView
+                .tabViewStyle(.sidebarAdaptable)
+        } else {
+            baseTabView
+        }
+    }
+
+    private var baseTabView: some View {
+        TabView(selection: $appState.selectedTab) {
+            TodayView()
+                .tabItem {
+                    Label("今日", systemImage: "sparkles")
+                }
+                .tag(AppTab.today)
+
+            EmailListView()
+                .tabItem {
+                    Label("收件箱", systemImage: "tray.full")
+                }
+                .badge(appState.totalInboxUnreadCount)
+                .tag(AppTab.inbox)
+
+            InboxChatView()
+                .tabItem {
+                    Label("喵助手", systemImage: "bubble.left.and.text.bubble.right.fill")
+                }
+                .tag(AppTab.assistant)
+
+            MailboxesView()
+                .tabItem {
+                    Label("邮箱", systemImage: "folder.fill")
+                }
+                .tag(AppTab.mailboxes)
         }
     }
 }

@@ -317,6 +317,35 @@ export interface ReportState {
 
 export type TranslateTargetLang = 'zh-CN' | 'en' | 'ja' | 'ko' | 'zh-TW' | 'fr' | 'de' | 'es'
 
+/**
+ * HTML 正文中的一条翻译片段。
+ * 同一段可见文字常被内联标签切成多个文本节点，source / target 用 [[n]] 标记分隔这些文本节点，
+ * 渲染进程按标记把译文精确回填到原来的 DOM 节点上，因此不会改动邮件排版。
+ */
+export interface HtmlTranslationSegment {
+  /** 同一封邮件内稳定序号，从 1 开始递增（0 号保留给主题） */
+  id: number
+  /** 送给模型翻译的原文；多个文本节点时形如 `Hello [[1]]world[[2]]` */
+  source: string
+  /** 模型返回的译文；多文本节点时保留相同数量的 [[n]] 标记 */
+  target: string
+}
+
+/** 缓存在 email_translations.html_translation_json 字段里的 HTML 译文数据 */
+export interface HtmlTranslationCache {
+  /** 分段算法版本，版本不一致时旧缓存自动失效并重新翻译 */
+  version: number
+  /** 净化后正文的指纹，不一致时说明邮件正文或净化规则已变化 */
+  htmlHash: string
+  /** 已跳过（本来就是目标语言、或纯数字/符号）的片段数 */
+  skipped: number
+  /** 正文较长，只翻译了前 12,000 字 */
+  truncated?: boolean
+  /** 主题译文（HTML 路径下主题和正文一起翻译） */
+  translatedSubject?: string
+  segments: HtmlTranslationSegment[]
+}
+
 export interface EmailTranslationResult {
   emailId: string
   targetLang: TranslateTargetLang
@@ -325,6 +354,20 @@ export interface EmailTranslationResult {
   translatedBody: string
   truncated?: boolean
   translatedAt: string
+  /** HTML 分段译文缓存；老版本缓存或纯文本邮件没有这个字段 */
+  html?: HtmlTranslationCache
+}
+
+/** 一批待翻译片段的请求（渲染进程 → 主进程 AI） */
+export interface HtmlTranslationBatchRequest {
+  /** 给模型参考的上下文（主题、收件人、正文开头），可为空 */
+  context?: string
+  segments: Array<{ id: number; text: string }>
+}
+
+export interface HtmlTranslationBatchResult {
+  detectedSourceLang?: string
+  translations: Array<{ id: number; text: string }>
 }
 
 export type AgentTarget =

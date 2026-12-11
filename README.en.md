@@ -16,3 +16,7 @@ The local test confirms MiaoMail is reachable. A response based on the demo emai
 In **设置 → AI** (Settings → AI), pick a provider and open its API key console. Paste a key from that provider, then keep the preset model or fetch the available models. Test the connection and save. For local Ollama, start the service with a model installed and leave the key blank.
 
 When you use MiaoMail’s AI features with a remote model, the selected provider receives the email content it needs for the request. You can skip AI setup and still send and receive email.
+
+## Translate inside the email HTML
+
+Open a message and use **翻译** (Translate) in the reading toolbar. Instead of printing a plain-text translation, MiaoMail splits the sanitized email HTML into text segments, translates them in batches, and writes the result back into the original text nodes. Tables, fonts, colors, bold text, links and buttons keep their exact layout. Text that is split by inline tags is translated as one sentence and reassembled with the same inline formatting. Switch between **译文 / 对照 / 原文** (Translation / Bilingual / Original); the bilingual view adds a muted copy of each original paragraph under its translation. Segments that are already in the target language are skipped, very long messages are budgeted (up to 12,000 characters / 320 segments) with a notice, results are cached locally in SQLite, and plain-text messages fall back to the original whole-body translation.
