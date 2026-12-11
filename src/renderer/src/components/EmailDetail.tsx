@@ -248,7 +248,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
     if (viewMode === 'original') setViewMode('translated')
 
     const htmlEmail = Boolean(currentEmail.htmlBody?.trim()) && !currentEmail.spamReason
-    const doc = htmlEmail ? buildHtmlDocument(sanitizeEmailHtml(currentEmail.htmlBody || ''), showImages) : ''
+    const doc = htmlEmail ? baseHtmlDoc : ''
     const plan = doc ? planDocumentTranslation(doc, lang) : null
     const subjectSource = (currentEmail.subject || '').trim()
     const subjectSegment =
@@ -319,8 +319,21 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
         }
         setTranslateProgress({ done: index + 1, total: batches.length })
       }
+      const fallbackPlainText = async (reason?: unknown): Promise<void> => {
+        const fallback = await window.mailAgent.ai.translateEmail(targetEmailId, lang, force).catch((err) => {
+          throw reason instanceof Error ? reason : err
+        })
+        if (translateSeqRef.current !== seq) return
+        setTranslation(fallback)
+        if (userHiddenRef.current === hideMark) {
+          setViewMode((prev) => (prev === 'bilingual' ? 'bilingual' : 'translated'))
+        }
+        onNotify?.('HTML 分段翻译失败，已自动回退为纯文本译文')
+      }
+
       if (collected.length === 0) {
-        throw lastError instanceof Error ? lastError : new Error('AI 未返回译文')
+        await fallbackPlainText(lastError)
+        return
       }
 
       // 3) 把译文写回原 DOM，生成缓存（只存分段译文，不存整份 HTML）
@@ -337,6 +350,10 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
         segments: bodySegments
       }
       const rendered = applyDocumentTranslation(doc, htmlCacheResult.segments, lang, 'translated')
+      if (rendered.applied === 0 && rendered.failed > 0) {
+        await fallbackPlainText()
+        return
+      }
       const result: EmailTranslationResult = {
         emailId: targetEmailId,
         targetLang: lang,

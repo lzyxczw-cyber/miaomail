@@ -88,7 +88,7 @@ function parseHtmlTranslationCache(raw: SqlValue | undefined | null): HtmlTransl
   }
 }
 
-/** 序列化 HTML 分段译文缓存；超限时先丢掉 source 原文，仍然超限就只缓存主题 */
+/** 序列化 HTML 分段译文缓存；超限时先丢掉 source 原文，仍然超限就放弃保存分段缓存 */
 function serializeHtmlTranslationCache(cache: HtmlTranslationCache | undefined): string | null {
   if (!cache || !Array.isArray(cache.segments) || cache.segments.length === 0) return null
   const segments = cache.segments.slice(0, MAX_HTML_TRANSLATION_SEGMENTS)
@@ -98,7 +98,7 @@ function serializeHtmlTranslationCache(cache: HtmlTranslationCache | undefined):
     json = JSON.stringify({ ...full, segments: segments.map((item) => ({ ...item, source: '' })) })
   }
   if (json.length > MAX_HTML_TRANSLATION_JSON) {
-    return JSON.stringify({ ...full, segments: [], skipped: full.skipped, translatedSubject: full.translatedSubject })
+    return null
   }
   return json
 }

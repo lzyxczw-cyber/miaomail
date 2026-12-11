@@ -12,3 +12,4 @@ ios/build/
 *.xcuserstate
 
 ios/build-device/
+*.tsbuildinfo

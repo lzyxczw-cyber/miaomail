@@ -521,8 +521,10 @@ export function registerIpcHandlers(
   )
   ipcMain.handle(
     'ai:translateHtmlBatch',
-    (_e, targetLang: TranslateTargetLang, request: HtmlTranslationBatchRequest) =>
-      ai.translateHtmlBatch(targetLang, request)
+    (_e, targetLang: TranslateTargetLang, request: HtmlTranslationBatchRequest) => {
+      if (!TRANSLATE_TARGET_LANGS.includes(targetLang)) throw new Error('不支持的目标语言')
+      return ai.translateHtmlBatch(targetLang, request)
+    }
   )
   ipcMain.handle('ai:saveHtmlTranslation', (_e, result: EmailTranslationResult) =>
     db.saveEmailTranslation(sanitizeTranslationResult(result))

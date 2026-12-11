@@ -424,7 +424,7 @@ export function planDocumentTranslation(
   }
 }
 
-/** 把译文拆回各个文本节点；标记数量/编号对不上时返回 null，调用方保留原文 */
+/** 把译文拆回各个文本节点；标记数量、编号或顺序对不上时返回 null，调用方保留原文 */
 function splitTranslatedParts(translated: string, parts: number): string[] | null {
   const text = translated || ''
   if (parts <= 1) {
@@ -433,6 +433,7 @@ function splitTranslatedParts(translated: string, parts: number): string[] | nul
   }
   const matches = Array.from(text.matchAll(SEGMENT_MARKER_RE))
   if (matches.length !== parts - 1) return null
+  if (!matches.every((match, index) => Number(match[1]) === index + 1)) return null
 
   const pieces: string[] = []
   let cursor = 0
@@ -442,29 +443,7 @@ function splitTranslatedParts(translated: string, parts: number): string[] | nul
     cursor = index + match[0].length
   }
   pieces.push(text.slice(cursor))
-
-  const markerNumbers = matches.map((match) => Number(match[1]))
-  const seen = new Set<number>()
-  for (const marker of markerNumbers) {
-    if (!Number.isInteger(marker) || marker < 1 || marker > parts - 1 || seen.has(marker)) return null
-    seen.add(marker)
-  }
-
-  const pieceToPart: number[] = []
-  pieceToPart[0] = markerNumbers[0] - 1
-  for (let index = 1; index <= parts - 2; index++) pieceToPart[index] = markerNumbers[index - 1]
-  pieceToPart[parts - 1] = markerNumbers[parts - 2]
-
-  const result = new Array<string>(parts).fill('')
-  const claimed = new Set<number>()
-  for (let index = 0; index < pieces.length; index++) {
-    const partIndex = pieceToPart[index]
-    if (partIndex === undefined || partIndex < 0 || partIndex >= parts || claimed.has(partIndex)) return null
-    claimed.add(partIndex)
-    result[partIndex] = pieces[index]
-  }
-  if (claimed.size !== parts) return null
-  return result
+  return pieces
 }
 
 /**
