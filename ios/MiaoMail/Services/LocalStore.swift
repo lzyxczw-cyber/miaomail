@@ -2,6 +2,7 @@ import Foundation
 
 final class LocalStore {
     private let baseDir: URL
+    private let attachmentsDir: URL
     private let encoder: JSONEncoder
     private let compactEncoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -12,7 +13,9 @@ final class LocalStore {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         self.baseDir = appSupport.appendingPathComponent("MiaoMail", isDirectory: true)
+        self.attachmentsDir = self.baseDir.appendingPathComponent("ComposeAttachments", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
 
         self.encoder = JSONEncoder()
         self.encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -121,6 +124,40 @@ final class LocalStore {
 
     func saveCompletedActionKeys(_ keys: Set<String>) {
         saveAsync(Array(keys).sorted(), to: "completed-actions.json")
+    }
+
+    func loadDrafts() -> [MailDraft] {
+        load("drafts.json", defaultValue: [])
+    }
+
+    func saveDrafts(_ drafts: [MailDraft]) {
+        saveAsync(drafts, to: "drafts.json")
+    }
+
+    func saveComposeAttachment(data: Data, filename: String, mimeType: String) throws -> ComposeAttachment {
+        let cleanName = filename
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = cleanName.isEmpty ? "attachment.bin" : cleanName
+        let id = UUID().uuidString
+        let targetURL = attachmentsDir.appendingPathComponent("\(id)_\(finalName)")
+        try data.write(to: targetURL, options: .atomic)
+        return ComposeAttachment(
+            id: id,
+            filename: finalName,
+            mimeType: mimeType.isEmpty ? "application/octet-stream" : mimeType,
+            sizeBytes: data.count,
+            localPath: targetURL.path
+        )
+    }
+
+    func deleteComposeAttachment(at localPath: String) {
+        guard !localPath.isEmpty else { return }
+        let url = URL(fileURLWithPath: localPath)
+        if url.deletingLastPathComponent().standardizedFileURL == attachmentsDir.standardizedFileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     static func translationKey(emailId: String, targetLang: TranslateTargetLang) -> String {

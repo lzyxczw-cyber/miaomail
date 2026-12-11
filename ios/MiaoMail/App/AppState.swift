@@ -38,6 +38,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
     @Published var emails: [EmailMessage] = [] {
         didSet { rebuildEmailCaches() }
     }
+    @Published var drafts: [MailDraft] = []
     @Published var rules: [AiRule] = []
     @Published var aiConfig: AiConfig = .default
     @Published var preferences: AppPreferences = .default
@@ -82,6 +83,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         var replyTo: EmailMessage?
         var replyAll: Bool = false
         var forwardOf: EmailMessage?
+        var draft: MailDraft? = nil
         var autoAi: Bool = false
         var initialBody: String? = nil
     }
@@ -113,6 +115,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         icloudConfig = store.loadICloudConfig()
         translationCache = store.loadTranslations()
         completedActionKeys = store.loadCompletedActionKeys()
+        drafts = store.loadDrafts()
 
         // Ensure keychain presence matches account.hasPassword and auto-repair truncated usernames from Build <= 2
         var repairedAccount = false
@@ -829,17 +832,59 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         showToast("已恢复到收件箱")
     }
 
+    func saveDraft(_ draft: MailDraft) {
+        if let idx = drafts.firstIndex(where: { $0.id == draft.id }) {
+            drafts[idx] = draft
+        } else {
+            drafts.insert(draft, at: 0)
+        }
+        drafts.sort { $0.updatedAt > $1.updatedAt }
+        store.saveDrafts(drafts)
+        showToast("已保存到草稿箱")
+    }
+
+    func deleteDraft(id: String) {
+        if let idx = drafts.firstIndex(where: { $0.id == id }) {
+            for att in drafts[idx].attachments {
+                store.deleteComposeAttachment(at: att.localPath)
+            }
+            drafts.remove(at: idx)
+            store.saveDrafts(drafts)
+        }
+    }
+
+    func stageComposeAttachment(data: Data, filename: String, mimeType: String) throws -> ComposeAttachment {
+        try store.saveComposeAttachment(data: data, filename: filename, mimeType: mimeType)
+    }
+
+    func removeComposeAttachment(_ att: ComposeAttachment, draftId: String?) {
+        // Keep file if still referenced by saved draft on disk
+        if let draftId,
+           let savedDraft = drafts.first(where: { $0.id == draftId }),
+           savedDraft.attachments.contains(where: { $0.localPath == att.localPath }) {
+            return
+        }
+        store.deleteComposeAttachment(at: att.localPath)
+    }
+
     func sendEmail(
         accountId: String,
         to: String,
         cc: String,
+        bcc: String = "",
         subject: String,
         body: String,
-        inReplyTo: String?
+        htmlBody: String? = nil,
+        attachments: [ComposeAttachment] = [],
+        inReplyTo: String?,
+        draftId: String? = nil
     ) async throws {
         guard let account = accounts.first(where: { $0.id == accountId }) else {
             throw SMTPError.message("请选择发件邮箱账号")
         }
+        let mailAttachments: [MailAttachment]? = attachments.isEmpty
+            ? nil
+            : attachments.map { MailAttachment(name: $0.filename, mimeType: $0.mimeType, sizeBytes: $0.sizeBytes) }
         if account.isDemo {
             let sent = EmailMessage(
                 id: "sent-\(UUID().uuidString)",
@@ -856,7 +901,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 subject: subject,
                 snippet: String(body.prefix(150)),
                 textBody: body,
-                htmlBody: "",
+                htmlBody: htmlBody ?? "",
+                attachments: mailAttachments,
                 date: DateFormatting.nowISO(),
                 isRead: true,
                 isStarred: false,
@@ -873,6 +919,7 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             )
             emails.append(sent)
             store.saveEmails(emails)
+            if let draftId { deleteDraft(id: draftId) }
             showToast("演示邮件已放入「已发送」")
             return
         }
@@ -887,8 +934,11 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             password: password,
             to: to,
             cc: cc,
+            bcc: bcc,
             subject: subject,
             body: body,
+            htmlBody: htmlBody,
+            attachments: attachments,
             inReplyTo: inReplyTo
         )
         let msgId = sent.messageId
@@ -913,8 +963,8 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
             subject: subject,
             snippet: String(body.prefix(150)),
             textBody: body,
-            htmlBody: "",
-            attachments: nil,
+            htmlBody: htmlBody ?? "",
+            attachments: mailAttachments,
             date: DateFormatting.nowISO(),
             isRead: true,
             isStarred: false,
@@ -931,6 +981,13 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
         )
         emails.append(sentRecord)
         store.saveEmails(emails)
+        if let draftId {
+            deleteDraft(id: draftId)
+        } else {
+            for att in attachments {
+                store.deleteComposeAttachment(at: att.localPath)
+            }
+        }
         showToast("邮件已发送")
     }
 
@@ -1046,6 +1103,12 @@ final class AppState: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func cachedTranslation(emailId: String, targetLang: TranslateTargetLang) -> EmailTranslationResult? {
         translationCache[LocalStore.translationKey(emailId: emailId, targetLang: targetLang)]
+    }
+
+    func saveTranslation(_ result: EmailTranslationResult) {
+        let key = LocalStore.translationKey(emailId: result.emailId, targetLang: result.targetLang)
+        translationCache[key] = result
+        store.saveTranslations(translationCache)
     }
 
     func translateEmail(

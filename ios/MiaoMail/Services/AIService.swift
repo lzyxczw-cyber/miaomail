@@ -235,6 +235,204 @@ enum AIService {
         )
     }
 
+    static func translateHtmlBatch(
+        targetLang: TranslateTargetLang,
+        context: String,
+        segments: [(id: Int, text: String)],
+        config: AiConfig,
+        apiKey: String
+    ) async throws -> (detectedSourceLang: String?, translations: [(id: Int, text: String)]) {
+        let validSegments = segments.compactMap { seg -> (id: Int, text: String)? in
+            let t = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : (id: seg.id, text: t)
+        }
+        guard !validSegments.isEmpty else { return (nil, []) }
+
+        let trimmedContext = String(
+            context.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix(1200)
+        )
+        let payload = validSegments.map { seg in
+            let collapsed = seg.text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            return "[\(seg.id)] \(collapsed)"
+        }.joined(separator: "\n")
+
+        let systemPrompt = [
+            "你是专业的跨语种邮件翻译助手，请把下面带编号的邮件文本片段逐条翻译为 \(targetLang.label) (\(targetLang.rawValue))。",
+            "每条片段开头的 [编号] 只是分隔符，不要翻译、不要输出编号；译文的条数与编号必须与原文逐一对应，不要合并、拆分或遗漏。",
+            "片段中形如 [[1]] 的标记表示这句话被邮件里的内联格式（加粗、链接、颜色等）切开的位置：请把它们当成同一句话连续翻译，并在译文中原样保留全部标记（数量、编号、顺序都不变），标记两侧不要添加空格或额外标点。",
+            "保留人名、品牌名、URL、邮箱地址、验证码、代码、日期、数字、货币与占位符格式，不要翻译 URL 本身。",
+            "译文要自然、符合邮件语境，不要输出任何解释。严格只输出一个 JSON 对象，不要使用 Markdown 代码块。",
+            injectionGuard,
+            "只返回如下 JSON：{\"detectedSourceLang\":\"识别出的原邮件语言（如 英文、日文、简体中文）\",\"translations\":[{\"id\":1,\"text\":\"译文\"}]}"
+        ].joined(separator: " ")
+
+        let prompt = """
+        邮件上下文：
+        <email_context>
+        \(trimmedContext.isEmpty ? "(无)" : trimmedContext)
+        </email_context>
+
+        待翻译片段（共 \(validSegments.count) 条）：
+        <email_segments>
+        \(payload)
+        </email_segments>
+        """
+
+        let raw = try await complete(
+            config: config,
+            apiKey: apiKey,
+            useFastModel: true,
+            system: systemPrompt,
+            messages: [["role": "user", "content": prompt]],
+            temperature: 0.2,
+            maxTokens: 3600
+        )
+
+        let parsedAny = try extractJSONValue(from: raw)
+        let detected = readDetectedSourceLang(from: parsedAny)
+        let normalized = normalizeBatchTranslations(raw: parsedAny, requested: validSegments)
+        guard !normalized.isEmpty else {
+            throw AIError.message("AI 未返回有效译文")
+        }
+        return (detected, normalized)
+    }
+
+    private static func readDetectedSourceLang(from raw: Any) -> String? {
+        guard let dict = raw as? [String: Any],
+              let val = dict["detectedSourceLang"] as? String else { return nil }
+        let clean = val.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : String(clean.prefix(40))
+    }
+
+    private static func stripBatchLabel(_ text: String, id: Int, source: String) -> String {
+        let escaped = "^[\\[【]\\s*\(id)\\s*[\\]】]"
+        if source.range(of: escaped, options: .regularExpression) != nil {
+            return text
+        }
+        let stripped = text.replacingOccurrences(of: "^[\\[【]\\s*\(id)\\s*[\\]】]\\s*", with: "", options: .regularExpression)
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : stripped
+    }
+
+    private static func normalizeBatchTranslations(
+        raw: Any,
+        requested: [(id: Int, text: String)]
+    ) -> [(id: Int, text: String)] {
+        guard !requested.isEmpty else { return [] }
+        let textKeys = ["text", "translation", "translated", "target", "content", "value"]
+
+        var rows: [Any] = []
+        if let arr = raw as? [Any] {
+            rows = arr
+        } else if let obj = raw as? [String: Any] {
+            for key in ["translations", "items", "segments", "results", "data", "list", "output"] {
+                if let arr = obj[key] as? [Any] {
+                    rows = arr
+                    break
+                }
+            }
+            if rows.isEmpty {
+                let mapped: [[String: Any]] = obj.compactMap { key, val in
+                    guard let idNum = Int(key), let str = val as? String, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return nil
+                    }
+                    return ["id": idNum, "text": str.trimmingCharacters(in: .whitespacesAndNewlines)]
+                }
+                if !mapped.isEmpty { rows = mapped }
+            }
+        }
+
+        var parsedRows: [(id: Int?, text: String)] = []
+        for item in rows {
+            if let str = item as? String {
+                let t = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { parsedRows.append((nil, t)) }
+                continue
+            }
+            guard let rec = item as? [String: Any] else { continue }
+            let idVal: Int?
+            if let i = rec["id"] as? Int { idVal = i }
+            else if let s = rec["id"] as? String, let i = Int(s) { idVal = i }
+            else if let i = rec["key"] as? Int { idVal = i }
+            else if let i = rec["index"] as? Int { idVal = i }
+            else { idVal = nil }
+
+            var textVal = ""
+            for key in textKeys {
+                if let s = rec[key] as? String {
+                    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty {
+                        textVal = t
+                        break
+                    }
+                }
+            }
+            if !textVal.isEmpty {
+                parsedRows.append((idVal, textVal))
+            }
+        }
+
+        let requestedIds = Set(requested.map(\.id))
+        let sourceById = Dictionary(uniqueKeysWithValues: requested.map { ($0.id, $0.text) })
+        var byId: [Int: String] = [:]
+
+        let labelsTrustworthy = !parsedRows.isEmpty && parsedRows.allSatisfy { row in
+            if let id = row.id { return requestedIds.contains(id) }
+            return false
+        }
+
+        if labelsTrustworthy {
+            for row in parsedRows {
+                guard let id = row.id, byId[id] == nil else { continue }
+                let cleaned = stripBatchLabel(row.text, id: id, source: sourceById[id] ?? "")
+                if !cleaned.isEmpty { byId[id] = cleaned }
+            }
+        } else if parsedRows.count == requested.count {
+            for (idx, row) in parsedRows.enumerated() {
+                let target = requested[idx]
+                let cleaned = stripBatchLabel(row.text, id: target.id, source: target.text)
+                if !cleaned.isEmpty { byId[target.id] = cleaned }
+            }
+        } else {
+            for (idx, row) in parsedRows.enumerated() {
+                let fallbackTarget = idx < requested.count ? requested[idx].id : nil
+                let chosenId = (row.id.flatMap { requestedIds.contains($0) ? $0 : nil }) ?? fallbackTarget
+                guard let id = chosenId, byId[id] == nil else { continue }
+                let cleaned = stripBatchLabel(row.text, id: id, source: sourceById[id] ?? "")
+                if !cleaned.isEmpty { byId[id] = cleaned }
+            }
+        }
+
+        return requested.compactMap { req in
+            guard let t = byId[req.id], !t.isEmpty else { return nil }
+            return (id: req.id, text: t)
+        }
+    }
+
+    private static func extractJSONValue(from raw: String) throws -> Any {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = trimmed.data(using: .utf8),
+           let any = try? JSONSerialization.jsonObject(with: data) {
+            return any
+        }
+        if let start = trimmed.firstIndex(of: "{"),
+           let end = trimmed.lastIndex(of: "}"),
+           start < end,
+           let data = String(trimmed[start...end]).data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) {
+            return obj
+        }
+        if let start = trimmed.firstIndex(of: "["),
+           let end = trimmed.lastIndex(of: "]"),
+           start < end,
+           let data = String(trimmed[start...end]).data(using: .utf8),
+           let arr = try? JSONSerialization.jsonObject(with: data) {
+            return arr
+        }
+        throw AIError.message("AI 返回内容不是有效的 JSON")
+    }
+
     static func chatWithInbox(
         question: String,
         history: [ChatTurn],

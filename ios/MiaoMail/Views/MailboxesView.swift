@@ -3,6 +3,7 @@ import SwiftUI
 enum MailboxRoute: Hashable {
     case account(String)
     case folder(MailFolderFilter)
+    case drafts
 }
 
 struct MailboxesView: View {
@@ -113,6 +114,21 @@ struct MailboxesView: View {
                 }
 
                 Section("传统文件夹") {
+                    NavigationLink(value: MailboxRoute.drafts) {
+                        HStack {
+                            Label("草稿箱", systemImage: "doc.text.fill")
+                            Spacer()
+                            if !appState.drafts.isEmpty {
+                                Text("\(appState.drafts.count)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                            }
+                        }
+                    }
+
                     ForEach(primaryFolders) { folder in
                         NavigationLink(value: MailboxRoute.folder(folder)) {
                             HStack {
@@ -187,6 +203,8 @@ struct MailboxesView: View {
                     EmailListView(scopedFolder: .inbox, scopedAccountId: accountId, embedsNavigationStack: false)
                 case .folder(let filter):
                     EmailListView(scopedFolder: filter, scopedAccountId: nil, embedsNavigationStack: false)
+                case .drafts:
+                    DraftsListView()
                 }
             }
             .navigationDestination(for: String.self) { emailId in
@@ -237,6 +255,79 @@ struct MailboxesView: View {
         case .syncing: return .yellow
         case .partial: return .orange
         case .error: return .red
+        }
+    }
+}
+
+private struct DraftsListView: View {
+    @EnvironmentObject private var appState: AppState
+
+    var body: some View {
+        Group {
+            if appState.drafts.isEmpty {
+                ContentUnavailableView {
+                    Label("暂无草稿", systemImage: "doc.text")
+                } description: {
+                    Text("在写邮件页面点击「存草稿」，或关闭未发送邮件时选择保存即可在此查看")
+                }
+            } else {
+                List {
+                    ForEach(appState.drafts) { draft in
+                        Button {
+                            Haptics.light()
+                            appState.composeContext = .init(draft: draft)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(draft.toAddresses.isEmpty ? "(未填写收件人)" : draft.toAddresses)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if !draft.attachments.isEmpty {
+                                        Image(systemName: "paperclip")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(DateFormatting.shortRelative(draft.updatedAt))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(draft.subject.isEmpty ? "(无主题)" : draft.subject)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(draft.bodyText.isEmpty ? "（无正文内容）" : draft.bodyText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                Haptics.medium()
+                                appState.deleteDraft(id: draft.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .navigationTitle("草稿箱")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    appState.composeContext = .init()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .disabled(appState.activeAccounts.isEmpty)
+                .accessibilityLabel("写新邮件")
+            }
         }
     }
 }

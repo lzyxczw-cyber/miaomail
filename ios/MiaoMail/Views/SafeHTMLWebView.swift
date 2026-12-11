@@ -4,6 +4,7 @@ import WebKit
 struct SafeHTMLWebView: UIViewRepresentable {
     let html: String
     let allowRemoteImages: Bool
+    var isPreSanitized: Bool = false
     @Binding var dynamicHeight: CGFloat
 
     func makeCoordinator() -> Coordinator {
@@ -24,11 +25,11 @@ struct SafeHTMLWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        let signature = "\(allowRemoteImages)|\(html.hashValue)"
+        let signature = "\(allowRemoteImages)|\(isPreSanitized)|\(HTMLTranslationEngine.fnv1aHash(html))"
         guard context.coordinator.lastLoadedSignature != signature else { return }
         context.coordinator.lastLoadedSignature = signature
 
-        let sanitized = sanitizeHTML(html)
+        let sanitized = isPreSanitized ? html : HTMLTranslationEngine.sanitizeEmailHTML(html)
         let csp = allowRemoteImages
             ? "default-src 'none'; img-src data: http: https:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
             : "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
@@ -66,34 +67,26 @@ struct SafeHTMLWebView: UIViewRepresentable {
           td, th, div, p, span, li { word-break: break-word; overflow-wrap: anywhere; }
           a { color: #df6e1b; }
           pre, code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; white-space: pre-wrap; }
+          /* Bilingual mode inline source annotation matching desktop .mm-src */
+          .mm-src {
+            display: block;
+            margin: 4px 0 0;
+            padding: 2px 0 2px 8px;
+            border-left: 2px solid currentColor;
+            color: inherit;
+            opacity: 0.56;
+            font-size: 12px;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-word;
+            text-decoration: none;
+          }
         </style>
         </head>
         <body>\(sanitized)</body>
         </html>
         """
         webView.loadHTMLString(document, baseURL: nil)
-    }
-
-    private func sanitizeHTML(_ raw: String) -> String {
-        var result = raw
-        for tag in ["script", "iframe", "object", "embed", "form", "style", "link", "meta", "base"] {
-            result = result.replacingOccurrences(
-                of: "(?is)<\(tag)[^>]*>.*?</\(tag)>",
-                with: "",
-                options: .regularExpression
-            )
-            result = result.replacingOccurrences(
-                of: "(?is)<\(tag)[^>]*?/?>",
-                with: "",
-                options: .regularExpression
-            )
-        }
-        result = result.replacingOccurrences(
-            of: "(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
-            with: "",
-            options: .regularExpression
-        )
-        return result
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {

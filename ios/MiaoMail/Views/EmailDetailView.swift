@@ -16,7 +16,13 @@ struct EmailDetailView: View {
     @AppStorage("miaomail:translateLang") private var targetLangRaw: String = TranslateTargetLang.zhCN.rawValue
     @State private var translation: EmailTranslationResult? = nil
     @State private var translating = false
+    @State private var translateProgress: (done: Int, total: Int)? = nil
     @State private var viewMode: TranslationViewMode = .original
+    @State private var sanitizedHtml: String = ""
+    @State private var currentBodyHash: String = ""
+    @State private var renderedTranslatedHtml: String = ""
+    @State private var showPlainTranscript = false
+    @State private var translateSeq: Int = 0
 
     enum TranslationViewMode: String, CaseIterable {
         case translated = "译文"
@@ -26,6 +32,28 @@ struct EmailDetailView: View {
 
     private var targetLang: TranslateTargetLang {
         TranslateTargetLang(rawValue: targetLangRaw) ?? .zhCN
+    }
+
+    private var canUseHtml: Bool {
+        !email.htmlBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !email.isSpam
+    }
+
+    private var activeHtmlCache: HtmlTranslationCache? {
+        guard canUseHtml,
+              let cache = translation?.html,
+              !currentBodyHash.isEmpty,
+              HTMLTranslationEngine.isCacheReusable(cache, bodyHash: currentBodyHash) else {
+            return nil
+        }
+        return cache
+    }
+
+    private var showTranslatedHtml: Bool {
+        canUseHtml && activeHtmlCache != nil && !renderedTranslatedHtml.isEmpty && viewMode != .original
+    }
+
+    private var showTextTranslation: Bool {
+        !showTranslatedHtml && viewMode != .original && !(translation?.translatedBody ?? "").isEmpty
     }
 
     private var showForeignTranslateBanner: Bool {
@@ -88,6 +116,7 @@ struct EmailDetailView: View {
                             .font(.footnote)
                         Spacer()
                         Button("恢复到收件箱") {
+                            Haptics.light()
                             appState.restoreFromSpam(email)
                         }
                         .font(.footnote.weight(.medium))
@@ -250,44 +279,39 @@ struct EmailDetailView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Translation Card
+                // Translation Card (2-row header prevents squeezing language picker into vertical characters)
                 if viewMode != .original && (translating || translation != nil) {
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 8) {
+                        // Row 1: Title + detected source lang + action icons
+                        HStack(spacing: 10) {
                             Label("AI 翻译", systemImage: "character.bubble.fill")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
+                                .fixedSize()
 
                             if let src = translation?.detectedSourceLang, !src.isEmpty {
                                 Text("\(src) →")
-                                    .font(.caption2)
+                                    .font(.caption2.weight(.medium))
                                     .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                                    .fixedSize()
                             }
 
-                            Picker("目标语言", selection: $targetLangRaw) {
-                                ForEach(TranslateTargetLang.allCases) { lang in
-                                    Text(lang.label).tag(lang.rawValue)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .onChange(of: targetLangRaw) { _, newValue in
-                                Haptics.selection()
-                                if let nextLang = TranslateTargetLang(rawValue: newValue) {
-                                    Task { await runTranslation(lang: nextLang, force: false) }
-                                }
-                            }
-
-                            Spacer()
+                            Spacer(minLength: 4)
 
                             if let tr = translation {
                                 Button {
                                     Haptics.light()
-                                    UIPasteboard.general.string = "\(tr.translatedSubject)\n\n\(tr.translatedBody)"
+                                    UIPasteboard.general.string = tr.translatedSubject.isEmpty
+                                        ? tr.translatedBody
+                                        : "\(tr.translatedSubject)\n\n\(tr.translatedBody)"
                                     appState.showToast("译文已复制")
                                 } label: {
                                     Image(systemName: "doc.on.doc")
                                         .font(.footnote)
+                                        .frame(width: 28, height: 28)
                                 }
                                 .accessibilityLabel("复制译文")
                             }
@@ -298,6 +322,7 @@ struct EmailDetailView: View {
                             } label: {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.footnote)
+                                    .frame(width: 28, height: 28)
                             }
                             .disabled(translating)
                             .accessibilityLabel("重新翻译")
@@ -310,29 +335,93 @@ struct EmailDetailView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
                             }
                             .accessibilityLabel("收起译文")
                         }
 
-                        Picker("显示模式", selection: $viewMode) {
-                            ForEach(TranslationViewMode.allCases, id: \.self) { mode in
-                                Text(mode.rawValue).tag(mode)
+                        // Row 2: Unwrapped target language menu + segmented mode picker
+                        HStack(spacing: 10) {
+                            Menu {
+                                ForEach(TranslateTargetLang.allCases) { lang in
+                                    Button {
+                                        if targetLangRaw != lang.rawValue {
+                                            Haptics.selection()
+                                            targetLangRaw = lang.rawValue
+                                            Task { await runTranslation(lang: lang, force: false) }
+                                        }
+                                    } label: {
+                                        if lang == targetLang {
+                                            Label(lang.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(lang.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(targetLang.label)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
                             }
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: viewMode) { _, _ in
-                            Haptics.selection()
+                            .fixedSize(horizontal: true, vertical: false)
+
+                            Picker("显示模式", selection: $viewMode) {
+                                ForEach(TranslationViewMode.allCases, id: \.self) { mode in
+                                    Text(mode.rawValue).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .onChange(of: viewMode) { _, _ in
+                                Haptics.selection()
+                                Task { await refreshRenderedTranslatedHtml() }
+                            }
                         }
 
-                        if translating && translation == nil {
+                        if translating {
                             HStack(spacing: 8) {
                                 ProgressView()
-                                Text("正在翻译邮件内容…")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .controlSize(.small)
+                                if let progress = translateProgress, progress.total > 0 {
+                                    Text("正在分批翻译 HTML 正文…（\(progress.done)/\(progress.total)）")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("正在翻译邮件内容…")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            .padding(.vertical, 6)
-                        } else if let tr = translation {
+                            .padding(.vertical, 4)
+                        }
+
+                        if !translating, showTranslatedHtml, let cache = activeHtmlCache {
+                            HStack(spacing: 8) {
+                                Label("已在 HTML 内翻译 \(cache.segments.count) 段，排版与原邮件一致", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if cache.skipped > 0 {
+                                    Text("· 跳过 \(cache.skipped) 段")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+
+                        if showTranslatedHtml, let tr = translation, !tr.translatedSubject.isEmpty, tr.translatedSubject != email.subject {
+                            Text("译文主题：\(tr.translatedSubject)")
+                                .font(.subheadline.weight(.semibold))
+                                .textSelection(.enabled)
+                        }
+
+                        if showTextTranslation, let tr = translation {
                             if !tr.translatedSubject.isEmpty && tr.translatedSubject != email.subject {
                                 Text(tr.translatedSubject)
                                     .font(.headline)
@@ -348,6 +437,20 @@ struct EmailDetailView: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                        }
+
+                        if showTranslatedHtml, let tr = translation, !tr.translatedBody.isEmpty {
+                            DisclosureGroup("查看纯文本译文", isExpanded: $showPlainTranscript) {
+                                Text(tr.translatedBody)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(4)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.top, 6)
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
                         }
                     }
                     .padding(14)
@@ -377,7 +480,7 @@ struct EmailDetailView: View {
                             }
                             .padding(.vertical, 2)
                         }
-                        Text("当前版本仅展示附件信息，暂不支持下载与发送附件。")
+                        Text("收到邮件的附件暂仅展示元数据；写邮件已支持添加并发送附件。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -386,7 +489,7 @@ struct EmailDetailView: View {
                 }
 
                 // Remote image privacy banner
-                if hasRemoteImages && !email.isSpam && (viewMode != .translated || translation == nil) {
+                if hasRemoteImages && !email.isSpam && (!showTextTranslation) {
                     HStack(spacing: 8) {
                         Image(systemName: allowRemoteImages ? "photo.fill" : "eye.slash.fill")
                             .foregroundStyle(allowRemoteImages ? Color.accentColor : Color.secondary)
@@ -395,6 +498,7 @@ struct EmailDetailView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button(allowRemoteImages ? "隐藏图片" : "显示图片") {
+                            Haptics.light()
                             allowRemoteImages.toggle()
                         }
                         .font(.caption.weight(.medium))
@@ -404,9 +508,20 @@ struct EmailDetailView: View {
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
                 }
 
+                // HTML Translated Body (preserves original tables/colors/styles; bilingual injects .mm-src notes)
+                if showTranslatedHtml {
+                    SafeHTMLWebView(
+                        html: renderedTranslatedHtml,
+                        allowRemoteImages: allowRemoteImages,
+                        isPreSanitized: true,
+                        dynamicHeight: $htmlHeight
+                    )
+                    .frame(height: htmlHeight)
+                }
+
                 // Original Body
-                if viewMode == .original || viewMode == .bilingual || translation == nil {
-                    if viewMode == .bilingual && translation != nil {
+                if viewMode == .original || (!showTranslatedHtml && (viewMode == .bilingual || translation == nil)) {
+                    if viewMode == .bilingual && !showTranslatedHtml && translation != nil {
                         Text("原文内容")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -414,8 +529,9 @@ struct EmailDetailView: View {
 
                     if !email.htmlBody.isEmpty && !email.isSpam {
                         SafeHTMLWebView(
-                            html: email.htmlBody,
+                            html: sanitizedHtml.isEmpty ? email.htmlBody : sanitizedHtml,
                             allowRemoteImages: allowRemoteImages,
+                            isPreSanitized: !sanitizedHtml.isEmpty,
                             dynamicHeight: $htmlHeight
                         )
                         .frame(height: htmlHeight)
@@ -430,16 +546,19 @@ struct EmailDetailView: View {
             .frame(maxWidth: 680, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding()
-            // Keep the bottom of the email readable above the floating AI action capsule.
             .padding(.bottom, 76)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .onChange(of: email.id) { _, newId in
+            translateSeq += 1
             allowRemoteImages = false
             htmlHeight = 280
             translating = false
+            translateProgress = nil
             viewMode = .original
+            renderedTranslatedHtml = ""
+            showPlainTranscript = false
             translation = appState.cachedTranslation(emailId: newId, targetLang: targetLang)
         }
         .onAppear {
@@ -457,11 +576,23 @@ struct EmailDetailView: View {
             let textBody = email.textBody
             let htmlBody = email.htmlBody
             let snippet = email.snippet
-            let traits = await Task.detached(priority: .userInitiated) {
-                Self.detectEmailTraits(subject: subject, textBody: textBody, htmlBody: htmlBody, snippet: snippet)
+            let traitsAndClean = await Task.detached(priority: .userInitiated) {
+                let traits = Self.detectEmailTraits(subject: subject, textBody: textBody, htmlBody: htmlBody, snippet: snippet)
+                let clean = htmlBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? ""
+                    : HTMLTranslationEngine.sanitizeEmailHTML(htmlBody)
+                return (traits, clean)
             }.value
-            hasRemoteImages = traits.hasRemoteImages
-            looksForeign = traits.looksForeign
+            hasRemoteImages = traitsAndClean.0.hasRemoteImages
+            looksForeign = traitsAndClean.0.looksForeign
+            sanitizedHtml = traitsAndClean.1
+            if !traitsAndClean.1.isEmpty,
+               let plan = await HTMLTranslationEngine.shared.plan(sanitizedBodyHtml: traitsAndClean.1, targetLang: targetLang) {
+                currentBodyHash = plan.bodyHash
+                await refreshRenderedTranslatedHtml()
+            } else {
+                currentBodyHash = ""
+            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -546,10 +677,11 @@ struct EmailDetailView: View {
                     withAnimation(reduceMotion ? nil : .miaoSpring) {
                         viewMode = .original
                     }
-                } else if translation != nil && viewMode == .original {
+                } else if let tr = translation, tr.targetLang == targetLang, (!canUseHtml || activeHtmlCache != nil) {
                     withAnimation(reduceMotion ? nil : .miaoSpring) {
                         viewMode = .translated
                     }
+                    Task { await refreshRenderedTranslatedHtml() }
                 } else {
                     Task { await runTranslation(lang: targetLang, force: false) }
                 }
@@ -596,23 +728,219 @@ struct EmailDetailView: View {
         .opacity(barVisible ? 1 : 0)
     }
 
+    private func refreshRenderedTranslatedHtml() async {
+        guard viewMode != .original, let cache = activeHtmlCache, !sanitizedHtml.isEmpty else {
+            renderedTranslatedHtml = ""
+            return
+        }
+        let modeStr = (viewMode == .bilingual) ? "bilingual" : "translated"
+        if let applied = await HTMLTranslationEngine.shared.apply(
+            sanitizedBodyHtml: sanitizedHtml,
+            segments: cache.segments,
+            targetLang: targetLang,
+            mode: modeStr
+        ) {
+            renderedTranslatedHtml = applied.html
+        }
+    }
+
     private func runTranslation(lang: TranslateTargetLang, force: Bool) async {
+        translateSeq += 1
+        let seq = translateSeq
         translating = true
+        translateProgress = nil
         if viewMode == .original {
             withAnimation(reduceMotion ? nil : .miaoSpring) {
                 viewMode = .translated
             }
         }
-        defer { translating = false }
+        defer {
+            if translateSeq == seq {
+                translating = false
+                translateProgress = nil
+            }
+        }
+
+        let cleanBody: String
+        if canUseHtml {
+            if !sanitizedHtml.isEmpty {
+                cleanBody = sanitizedHtml
+            } else {
+                cleanBody = HTMLTranslationEngine.sanitizeEmailHTML(email.htmlBody)
+                sanitizedHtml = cleanBody
+            }
+        } else {
+            cleanBody = ""
+        }
+
+        let plan: HtmlTranslationPlan? = cleanBody.isEmpty
+            ? nil
+            : await HTMLTranslationEngine.shared.plan(sanitizedBodyHtml: cleanBody, targetLang: lang)
+        if let plan {
+            currentBodyHash = plan.bodyHash
+        }
+
+        if translateSeq != seq { return }
+
+        // 1) Check cache
+        if !force, let cached = appState.cachedTranslation(emailId: email.id, targetLang: lang) {
+            translation = cached
+            let cacheMatches = plan.map { HTMLTranslationEngine.isCacheReusable(cached.html, bodyHash: $0.bodyHash) } ?? false
+            if plan == nil || cacheMatches {
+                await refreshRenderedTranslatedHtml()
+                Haptics.success()
+                return
+            }
+        }
 
         do {
-            let result = try await appState.translateEmail(email, targetLang: lang, force: force)
+            let subjectSource = email.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+            let includeSubject = !subjectSource.isEmpty && HTMLTranslationEngine.shouldTranslateText(subjectSource, targetLang: lang)
+            var requestSegments: [(id: Int, source: String)] = []
+            if includeSubject {
+                requestSegments.append((id: 0, source: subjectSource))
+            }
+            if let plan {
+                requestSegments.append(contentsOf: plan.segments)
+            }
+
+            // Plain-text email fallback
+            guard let plan else {
+                let res = try await appState.translateEmail(email, targetLang: lang, force: force)
+                if translateSeq != seq { return }
+                Haptics.success()
+                withAnimation(reduceMotion ? nil : .miaoSpring) {
+                    translation = res
+                    if viewMode == .original { viewMode = .translated }
+                }
+                return
+            }
+
+            if requestSegments.isEmpty {
+                appState.showToast(plan.skipped > 0 ? "正文已经是目标语言，无需翻译" : "这封邮件没有可翻译的文字")
+                if translateSeq == seq { viewMode = .original }
+                return
+            }
+
+            // 2) Batch HTML translation
+            let apiKey = appState.currentAiApiKey()
+            let batches = HTMLTranslationEngine.buildBatches(from: requestSegments)
+            var collected: [(id: Int, text: String)] = []
+            var detectedSource: String? = nil
+            var failedBatches = 0
+            var lastError: Error? = nil
+
+            translateProgress = (0, batches.count)
+            let fullContext = [subjectSource, plan.context].filter { !$0.isEmpty }.joined(separator: "\n")
+
+            for (idx, batch) in batches.enumerated() {
+                if translateSeq != seq { return }
+                var response: (detectedSourceLang: String?, translations: [(id: Int, text: String)])? = nil
+                for attempt in 0..<2 where response == nil {
+                    do {
+                        response = try await AIService.translateHtmlBatch(
+                            targetLang: lang,
+                            context: fullContext,
+                            segments: batch,
+                            config: appState.aiConfig,
+                            apiKey: apiKey
+                        )
+                    } catch {
+                        lastError = error
+                        if attempt == 0 {
+                            try? await Task.sleep(for: .milliseconds(400))
+                        }
+                    }
+                }
+                if translateSeq != seq { return }
+                if let resp = response {
+                    if detectedSource == nil { detectedSource = resp.detectedSourceLang }
+                    collected.append(contentsOf: resp.translations)
+                } else {
+                    failedBatches += 1
+                }
+                translateProgress = (idx + 1, batches.count)
+            }
+
+            func fallbackPlainText(reason: Error?) async throws {
+                do {
+                    let fallback = try await appState.translateEmail(email, targetLang: lang, force: force)
+                    if translateSeq != seq { return }
+                    withAnimation(reduceMotion ? nil : .miaoSpring) {
+                        translation = fallback
+                        renderedTranslatedHtml = ""
+                    }
+                    appState.showToast("HTML 分段翻译失败，已自动回退为纯文本译文")
+                } catch {
+                    throw reason ?? error
+                }
+            }
+
+            if collected.isEmpty {
+                try await fallbackPlainText(reason: lastError)
+                return
+            }
+
+            var transcript: [Int: String] = [:]
+            for item in collected {
+                let clean = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { transcript[item.id] = clean }
+            }
+
+            let bodySegments: [HtmlTranslationSegment] = plan.segments.compactMap { seg in
+                guard let target = transcript[seg.id], !target.isEmpty else { return nil }
+                return HtmlTranslationSegment(id: seg.id, source: seg.source, target: target)
+            }
+
+            let applied = await HTMLTranslationEngine.shared.apply(
+                sanitizedBodyHtml: cleanBody,
+                segments: bodySegments,
+                targetLang: lang,
+                mode: (viewMode == .bilingual) ? "bilingual" : "translated"
+            )
+
+            if let applied, applied.applied == 0, applied.failed > 0 {
+                try await fallbackPlainText(reason: lastError)
+                return
+            }
+
+            if translateSeq != seq { return }
+
+            let htmlCache = HtmlTranslationCache(
+                version: HTMLTranslationEngine.version,
+                htmlHash: plan.bodyHash,
+                skipped: plan.skipped,
+                truncated: plan.truncated,
+                translatedSubject: transcript[0],
+                segments: bodySegments
+            )
+
+            let result = EmailTranslationResult(
+                emailId: email.id,
+                targetLang: lang,
+                detectedSourceLang: detectedSource,
+                translatedSubject: transcript[0] ?? email.subject,
+                translatedBody: (applied?.plainText.isEmpty == false ? applied?.plainText : nil) ?? plan.context,
+                truncated: plan.truncated,
+                translatedAt: DateFormatting.nowISO(),
+                html: htmlCache
+            )
+
+            appState.saveTranslation(result)
             Haptics.success()
             withAnimation(reduceMotion ? nil : .miaoSpring) {
                 translation = result
+                renderedTranslatedHtml = applied?.html ?? ""
                 if viewMode == .original { viewMode = .translated }
             }
+
+            if failedBatches > 0 {
+                appState.showToast("有 \(failedBatches)/\(batches.count) 批内容未能翻译，已保留原文")
+            } else if bodySegments.count < plan.segments.count {
+                appState.showToast("有 \(plan.segments.count - bodySegments.count) 段译文格式异常，已保留原文")
+            }
         } catch {
+            if translateSeq != seq { return }
             if translation == nil { viewMode = .original }
             appState.showToast(error.localizedDescription, isError: true)
         }

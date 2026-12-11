@@ -113,25 +113,31 @@ enum SMTPClient {
         password: String,
         to: String,
         cc: String = "",
+        bcc: String = "",
         subject: String,
         body: String,
+        htmlBody: String? = nil,
+        attachments: [ComposeAttachment] = [],
         inReplyTo: String? = nil
     ) async throws -> SentMessage {
         let recipients = parseEmailAddresses(to)
         let ccList = parseEmailAddresses(cc)
-        let allRecipients = recipients + ccList
+        let bccList = parseEmailAddresses(bcc)
+        let allRecipients = recipients + ccList + bccList
         guard !allRecipients.isEmpty else {
             throw SMTPError.message("请填写至少一个有效收件人邮箱地址")
         }
 
         let messageId = "<" + UUID().uuidString + "@miaomail.ios>"
-        let mimePayload = buildMimeMessage(
+        let mimePayload = try buildMimeMessage(
             fromName: account.displayName,
             fromEmail: account.email,
             to: to,
             cc: cc,
             subject: subject,
             body: body,
+            htmlBody: htmlBody,
+            attachments: attachments,
             messageId: messageId,
             inReplyTo: inReplyTo
         )
@@ -237,9 +243,11 @@ enum SMTPClient {
         cc: String,
         subject: String,
         body: String,
+        htmlBody: String?,
+        attachments: [ComposeAttachment],
         messageId: String,
         inReplyTo: String?
-    ) -> String {
+    ) throws -> String {
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
         dateFormatter.timeZone = TimeZone.current
@@ -251,9 +259,7 @@ enum SMTPClient {
             "Subject: " + encodeHeaderUTF8(subject.isEmpty ? "(无主题)" : singleLine(subject)),
             "Date: " + dateFormatter.string(from: Date()),
             "Message-ID: " + messageId,
-            "MIME-Version: 1.0",
-            "Content-Type: text/plain; charset=UTF-8",
-            "Content-Transfer-Encoding: base64"
+            "MIME-Version: 1.0"
         ]
         if !cc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             headers.insert("Cc: " + encodeAddressList(cc), at: 2)
@@ -264,10 +270,73 @@ enum SMTPClient {
             headers.append("References: <" + clean + ">")
         }
 
-        // Base64 must be folded with CRLF line endings (RFC 2045). Foundation's
-        // default for .lineLength76Characters is CRLF; specifying only
-        // .endLineWithCarriageReturn would emit bare CR, which breaks strict MTAs.
-        let b64 = Data(body.utf8).base64EncodedString(options: [.lineLength76Characters])
-        return headers.joined(separator: "\r\n") + "\r\n\r\n" + b64 + "\r\n"
+        let cleanedHtml = (htmlBody ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasHtml = !cleanedHtml.isEmpty
+
+        let bodyEntityHeadersAndContent: (contentTypeHeader: String, payload: String)
+        if hasHtml {
+            let altBoundary = "----=_MiaoAlt_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            let plainB64 = Data(body.utf8).base64EncodedString(options: [.lineLength76Characters])
+            let htmlB64 = Data(cleanedHtml.utf8).base64EncodedString(options: [.lineLength76Characters])
+            let altPart = [
+                "--" + altBoundary,
+                "Content-Type: text/plain; charset=UTF-8",
+                "Content-Transfer-Encoding: base64",
+                "",
+                plainB64,
+                "--" + altBoundary,
+                "Content-Type: text/html; charset=UTF-8",
+                "Content-Transfer-Encoding: base64",
+                "",
+                htmlB64,
+                "--" + altBoundary + "--"
+            ].joined(separator: "\r\n")
+            bodyEntityHeadersAndContent = (
+                "Content-Type: multipart/alternative; boundary=\"" + altBoundary + "\"",
+                altPart + "\r\n"
+            )
+        } else {
+            let plainB64 = Data(body.utf8).base64EncodedString(options: [.lineLength76Characters])
+            bodyEntityHeadersAndContent = (
+                "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64",
+                plainB64 + "\r\n"
+            )
+        }
+
+        if attachments.isEmpty {
+            headers.append(bodyEntityHeadersAndContent.contentTypeHeader)
+            return headers.joined(separator: "\r\n") + "\r\n\r\n" + bodyEntityHeadersAndContent.payload
+        }
+
+        let mixedBoundary = "----=_MiaoMixed_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        headers.append("Content-Type: multipart/mixed; boundary=\"" + mixedBoundary + "\"")
+
+        var mixedParts: [String] = []
+        mixedParts.append(
+            "--" + mixedBoundary + "\r\n" +
+            bodyEntityHeadersAndContent.contentTypeHeader + "\r\n\r\n" +
+            bodyEntityHeadersAndContent.payload
+        )
+
+        for att in attachments {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: att.localPath)) else {
+                throw SMTPError.message("无法读取附件：\(att.filename)")
+            }
+            let encodedName = encodeHeaderUTF8(singleLine(att.filename))
+            let b64 = data.base64EncodedString(options: [.lineLength76Characters])
+            let part = [
+                "--" + mixedBoundary,
+                "Content-Type: \(att.mimeType); name=\"\(encodedName)\"",
+                "Content-Disposition: attachment; filename=\"\(encodedName)\"",
+                "Content-Transfer-Encoding: base64",
+                "",
+                b64,
+                ""
+            ].joined(separator: "\r\n")
+            mixedParts.append(part)
+        }
+
+        mixedParts.append("--" + mixedBoundary + "--\r\n")
+        return headers.joined(separator: "\r\n") + "\r\n\r\n" + mixedParts.joined(separator: "\r\n")
     }
 }

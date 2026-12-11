@@ -342,6 +342,21 @@ enum TranslateTargetLang: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct HtmlTranslationSegment: Codable, Equatable, Hashable {
+    var id: Int
+    var source: String
+    var target: String
+}
+
+struct HtmlTranslationCache: Codable, Equatable {
+    var version: Int
+    var htmlHash: String
+    var skipped: Int
+    var truncated: Bool?
+    var translatedSubject: String?
+    var segments: [HtmlTranslationSegment]
+}
+
 struct EmailTranslationResult: Codable, Equatable {
     var emailId: String
     var targetLang: TranslateTargetLang
@@ -350,6 +365,36 @@ struct EmailTranslationResult: Codable, Equatable {
     var translatedBody: String
     var truncated: Bool
     var translatedAt: String
+    var html: HtmlTranslationCache? = nil
+}
+
+struct ComposeAttachment: Identifiable, Codable, Equatable, Hashable {
+    var id: String
+    var filename: String
+    var mimeType: String
+    var sizeBytes: Int
+    var localPath: String
+
+    var displaySize: String {
+        if sizeBytes >= 1_048_576 { return String(format: "%.1f MB", Double(sizeBytes) / 1_048_576) }
+        if sizeBytes >= 1_024 { return String(format: "%.0f KB", Double(sizeBytes) / 1_024) }
+        return "\(sizeBytes) B"
+    }
+}
+
+struct MailDraft: Identifiable, Codable, Equatable, Hashable {
+    var id: String
+    var accountId: String
+    var toAddresses: String
+    var ccAddresses: String
+    var bccAddresses: String
+    var subject: String
+    var bodyText: String
+    var bodyHtml: String
+    var inReplyToEmailId: String?
+    var createdBy: String
+    var attachments: [ComposeAttachment]
+    var updatedAt: String
 }
 
 enum MailFolderFilter: Hashable, Identifiable {
