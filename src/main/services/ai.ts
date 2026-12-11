@@ -9,10 +9,13 @@ import type {
   AiTriageResult,
   EmailMessage,
   EmailTranslationResult,
+  HtmlTranslationBatchRequest,
+  HtmlTranslationBatchResult,
   TranslateTargetLang
 } from '@shared/types'
 import type { DatabaseService } from './db'
 import { htmlToText, truncate } from './text'
+import { normalizeBatchTranslations, readDetectedSourceLang } from '@shared/translate-batch'
 
 const ModelEntry = z.object({
   id: z.string().optional(),
@@ -66,6 +69,10 @@ const TriageSchema = z.object({
 const AI_TIMEOUT_MS = 90_000
 const AI_RETRIES = 1
 const MAX_TRANSLATE_BODY_CHARS = 12_000
+/** 单次 HTML 分段翻译请求的上限，保证响应快、JSON 不易被截断 */
+const MAX_HTML_BATCH_SEGMENTS = 60
+const MAX_HTML_BATCH_CHARS = 4000
+
 
 const TRANSLATE_LANG_LABELS: Record<TranslateTargetLang, string> = {
   'zh-CN': '简体中文',
@@ -592,5 +599,70 @@ export class AiService {
       truncated,
       translatedAt: new Date().toISOString()
     })
+  }
+
+  /**
+   * 逐条翻译 HTML 正文里拆出来的片段。
+   * 片段里用 [[n]] 标记同一句话被内联标签（加粗/链接/颜色）切开的位置，
+   * 渲染进程回填时按标记精确写回原文本节点，因此邮件排版完全不变。
+   */
+  async translateHtmlBatch(
+    targetLang: TranslateTargetLang,
+    request: HtmlTranslationBatchRequest
+  ): Promise<HtmlTranslationBatchResult> {
+    const segments = (Array.isArray(request?.segments) ? request.segments : [])
+      .filter((item) => item && Number.isFinite(Number(item.id)) && typeof item.text === 'string' && item.text.trim())
+      .map((item) => ({ id: Number(item.id), text: item.text.trim() }))
+    if (segments.length === 0) return { translations: [] }
+    if (segments.length > MAX_HTML_BATCH_SEGMENTS) throw new Error('单次翻译的片段过多，请分批翻译')
+    const totalChars = segments.reduce((sum, item) => sum + item.text.length, 0)
+    if (totalChars > MAX_HTML_BATCH_CHARS) throw new Error('单次翻译的内容过多，请分批翻译')
+
+    const model = this.buildModel(this.db.getAiConfig(true), true)
+    const targetLabel = TRANSLATE_LANG_LABELS[targetLang] || targetLang
+    const context = String(request?.context || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200)
+    const payload = segments
+      .map((item) => `[${item.id}] ${item.text.replace(/\s+/g, ' ')}`)
+      .join('\n')
+
+    const { text } = await runWithTimeout(
+      (signal) =>
+        generateText({
+          model,
+          system: [
+            `你是专业的跨语种邮件翻译助手，请把下面带编号的邮件文本片段逐条翻译为 ${targetLabel} (${targetLang})。`,
+            '每条片段开头的 [编号] 只是分隔符，不要翻译、不要输出编号；译文的条数与编号必须与原文逐一对应，不要合并、拆分或遗漏。',
+            '片段中形如 [[1]] 的标记表示这句话被邮件里的内联格式（加粗、链接、颜色等）切开的位置：请把它们当成同一句话连续翻译，并在译文中原样保留全部标记（数量、编号、顺序都不变），标记两侧不要添加空格或额外标点。',
+            '保留人名、品牌名、URL、邮箱地址、验证码、代码、日期、数字、货币与占位符格式，不要翻译 URL 本身。',
+            '译文要自然、符合邮件语境，不要输出任何解释。严格只输出一个 JSON 对象，不要使用 Markdown 代码块。',
+            INJECTION_GUARD,
+            '只返回如下 JSON：{"detectedSourceLang":"识别出的原邮件语言（如 英文、日文、简体中文）","translations":[{"id":1,"text":"译文"}]}'
+          ].join(' '),
+          prompt: `邮件上下文：\n${wrapUntrusted('email_context', context || '(无)')}\n\n待翻译片段（共 ${segments.length} 条）：\n${wrapUntrusted(
+            'email_segments',
+            payload
+          )}`,
+          temperature: 0.2,
+          abortSignal: signal
+        }),
+      'AI 邮件翻译'
+    )
+
+    let parsed: unknown
+    try {
+      parsed = extractJsonObject(text)
+    } catch {
+      throw new Error('AI 返回内容不是有效的 JSON 格式')
+    }
+    const detectedSourceLang = readDetectedSourceLang(parsed)
+    const translations = normalizeBatchTranslations(parsed, segments)
+    if (translations.length === 0) throw new Error('AI 未返回有效译文')
+    return {
+      detectedSourceLang: detectedSourceLang || undefined,
+      translations
+    }
   }
 }

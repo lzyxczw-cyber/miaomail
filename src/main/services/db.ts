@@ -23,6 +23,8 @@ import type {
   EmailSummary,
   EmailTranslationResult,
   FolderCounts,
+  HtmlTranslationCache,
+  HtmlTranslationSegment,
   ICloudSyncConfig,
   McpConfig,
   TranslateTargetLang
@@ -34,6 +36,72 @@ import { removeEmailAttachments } from './attachments'
 type RowObject = Record<string, SqlValue>
 
 const SCHEMA_VERSION = 2
+
+/** HTML 分段译文缓存的上限：超大邮件只保留精简数据，避免撑爆本地数据库 */
+const MAX_HTML_TRANSLATION_JSON = 4 * 1024 * 1024
+const MAX_HTML_TRANSLATION_SEGMENTS = 4000
+
+/** 反序列化 HTML 分段译文缓存；坏数据或超限数据直接视为无缓存，重新翻译即可 */
+function parseHtmlTranslationCache(raw: SqlValue | undefined | null): HtmlTranslationCache | undefined {
+  const text = typeof raw === 'string' ? raw : ''
+  if (!text) return undefined
+  try {
+    const parsed = JSON.parse(text) as {
+      version?: unknown
+      htmlHash?: unknown
+      skipped?: unknown
+      truncated?: unknown
+      translatedSubject?: unknown
+      segments?: unknown
+    } | null
+    if (!parsed || typeof parsed !== 'object') return undefined
+    if (typeof parsed.version !== 'number' || !Number.isFinite(parsed.version)) return undefined
+    if (typeof parsed.htmlHash !== 'string' || !parsed.htmlHash) return undefined
+    if (!Array.isArray(parsed.segments)) return undefined
+    const segments: HtmlTranslationSegment[] = []
+    for (const item of parsed.segments) {
+      if (!item || typeof item !== 'object') continue
+      const row = item as { id?: unknown; source?: unknown; target?: unknown }
+      const id = Number(row.id)
+      const target = typeof row.target === 'string' ? row.target : ''
+      if (!Number.isFinite(id) || id < 0 || !target) continue
+      segments.push({
+        id,
+        source: typeof row.source === 'string' ? row.source : '',
+        target
+      })
+    }
+    if (segments.length === 0) return undefined
+    return {
+      version: parsed.version,
+      htmlHash: parsed.htmlHash,
+      skipped: typeof parsed.skipped === 'number' && Number.isFinite(parsed.skipped) ? parsed.skipped : 0,
+      truncated: Boolean(parsed.truncated),
+      translatedSubject:
+        typeof parsed.translatedSubject === 'string' && parsed.translatedSubject.trim()
+          ? parsed.translatedSubject
+          : undefined,
+      segments: segments.slice(0, MAX_HTML_TRANSLATION_SEGMENTS)
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** 序列化 HTML 分段译文缓存；超限时先丢掉 source 原文，仍然超限就只缓存主题 */
+function serializeHtmlTranslationCache(cache: HtmlTranslationCache | undefined): string | null {
+  if (!cache || !Array.isArray(cache.segments) || cache.segments.length === 0) return null
+  const segments = cache.segments.slice(0, MAX_HTML_TRANSLATION_SEGMENTS)
+  const full: HtmlTranslationCache = { ...cache, segments }
+  let json = JSON.stringify(full)
+  if (json.length > MAX_HTML_TRANSLATION_JSON) {
+    json = JSON.stringify({ ...full, segments: segments.map((item) => ({ ...item, source: '' })) })
+  }
+  if (json.length > MAX_HTML_TRANSLATION_JSON) {
+    return JSON.stringify({ ...full, segments: [], skipped: full.skipped, translatedSubject: full.translatedSubject })
+  }
+  return json
+}
 
 export interface SyncedRuleRecord extends AiRule {
   updatedAt: string
@@ -277,6 +345,7 @@ export class DatabaseService {
     this.addColumnIfMissing('drafts', 'body_html', "TEXT NOT NULL DEFAULT ''")
     this.addColumnIfMissing('drafts', 'imap_uid', 'INTEGER')
     this.addColumnIfMissing('drafts', 'imap_folder', 'TEXT')
+    this.addColumnIfMissing('email_translations', 'html_translation_json', 'TEXT')
     this.db.run('UPDATE accounts SET updated_at = COALESCE(updated_at, created_at) WHERE updated_at IS NULL')
     this.db.run('UPDATE ai_rules SET updated_at = COALESCE(updated_at, created_at) WHERE updated_at IS NULL')
     this.db.run('CREATE INDEX IF NOT EXISTS idx_emails_deleted ON emails(is_deleted, folder)')
@@ -2184,7 +2253,8 @@ export class DatabaseService {
       translatedSubject: String(row.translated_subject || ''),
       translatedBody: String(row.translated_body || ''),
       truncated: Boolean(row.truncated),
-      translatedAt: String(row.translated_at || '')
+      translatedAt: String(row.translated_at || ''),
+      html: parseHtmlTranslationCache(row.html_translation_json)
     }
   }
 
@@ -2192,8 +2262,8 @@ export class DatabaseService {
     this.runSql(
       `INSERT OR REPLACE INTO email_translations (
         email_id, target_lang, detected_source_lang,
-        translated_subject, translated_body, truncated, translated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        translated_subject, translated_body, truncated, translated_at, html_translation_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         result.emailId,
         result.targetLang,
@@ -2201,7 +2271,8 @@ export class DatabaseService {
         result.translatedSubject,
         result.translatedBody,
         result.truncated ? 1 : 0,
-        result.translatedAt
+        result.translatedAt,
+        serializeHtmlTranslationCache(result.html)
       ]
     )
     this.scheduleSave()
