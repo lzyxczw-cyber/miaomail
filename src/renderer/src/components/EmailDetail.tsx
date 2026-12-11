@@ -27,8 +27,24 @@ import {
   RefreshCw,
   X
 } from 'lucide-react'
-import type { EmailAttachment, EmailMessage, EmailTranslationResult, TranslateTargetLang } from '@shared/types'
+import type {
+  EmailAttachment,
+  EmailMessage,
+  EmailTranslationResult,
+  HtmlTranslationCache,
+  TranslateTargetLang
+} from '@shared/types'
+import { htmlToText } from '@shared/html'
 import { AI_CATEGORY_META } from '@shared/presets'
+import {
+  HTML_TRANSLATE_VERSION,
+  applyDocumentTranslation,
+  buildTranslationBatches,
+  isCacheReusable,
+  mergeBatchTranscripts,
+  planDocumentTranslation,
+  shouldTranslateText
+} from '../lib/htmlTranslate'
 import appIcon from '../assets/icon.png'
 
 const TRANSLATE_LANG_STORAGE_KEY = 'miaomail:translateLang'
@@ -67,14 +83,17 @@ interface EmailDetailProps {
   onReplyAi: (email: EmailMessage) => void
 }
 
-/** 用 DOMPurify 净化 + 追加只读 CSP，双重阻断脚本、表单与远程资源 */
-function buildHtmlDocument(rawHtml: string, allowRemoteImages: boolean): string {
-  const clean = DOMPurify.sanitize(rawHtml, {
+/** 用 DOMPurify 净化邮件正文：脚本、表单与远程资源全部拦掉 */
+function sanitizeEmailHtml(rawHtml: string): string {
+  return DOMPurify.sanitize(rawHtml, {
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'option', 'link', 'meta', 'base'],
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'autofocus', 'srcset', 'ping'],
     ALLOW_UNKNOWN_PROTOCOLS: false
   })
+}
 
+/** 把净化后的正文包成只读 HTML 文档；译文也回填到同一份文档上，因此排版与原文完全一致 */
+function buildHtmlDocument(clean: string, allowRemoteImages: boolean): string {
   const csp = allowRemoteImages
     ? "default-src 'none'; img-src data: http: https:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
     : "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
@@ -98,6 +117,20 @@ function buildHtmlDocument(rawHtml: string, allowRemoteImages: boolean): string 
   img { max-width: 100%; height: auto; }
   a { color: #df6e1b; }
   pre, code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  /* 对照模式下的原文注释：淡色小字，不覆盖邮件自身的样式 */
+  .mm-src {
+    display: block;
+    margin: 3px 0 0;
+    padding: 1px 0 1px 8px;
+    border-left: 2px solid currentColor;
+    color: inherit;
+    opacity: 0.55;
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    text-decoration: none;
+  }
 </style>
 </head>
 <body>${clean}</body>
@@ -139,67 +172,284 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
   })
   const [translation, setTranslation] = useState<EmailTranslationResult | null>(null)
   const [translating, setTranslating] = useState(false)
+  const [translateProgress, setTranslateProgress] = useState<{ done: number; total: number } | null>(null)
   const [viewMode, setViewMode] = useState<'translated' | 'bilingual' | 'original'>('original')
   const [copied, setCopied] = useState(false)
   const translateSeqRef = useRef(0)
+  const pendingLangRunRef = useRef<TranslateTargetLang | null>(null)
+  /** 用户主动收起译文的次数：翻译完成时不覆盖用户的选择 */
+  const userHiddenRef = useRef(0)
+  /** 上一封打开的邮件：切换邮件时丢弃跨邮件遗留的语言切换标记 */
+  const lastEmailIdRef = useRef<string | null>(null)
+
+  const isSpam = Boolean(email?.spamReason)
+  const canUseHtml = Boolean(email?.htmlBody?.trim()) && !isSpam
+
+  const cleanHtml = useMemo(() => {
+    if (!email?.htmlBody?.trim()) return ''
+    return sanitizeEmailHtml(email.htmlBody)
+  }, [email?.htmlBody])
+
+  const baseHtmlDoc = useMemo(
+    () => (cleanHtml ? buildHtmlDocument(cleanHtml, showImages) : ''),
+    [cleanHtml, showImages]
+  )
+
+  /** 只展示与当前目标语言、当前正文匹配的译文 */
+  const activeTranslation = useMemo(() => {
+    if (!translation || translation.targetLang !== targetLang) return null
+    return translation
+  }, [translation, targetLang])
+
+  /**
+   * 当前语言下的正文分段方案；同一份 HTML 多次分段结果完全一致，缓存只需要存译文。
+   * 只有存在分段译文缓存时才计算，避免每次打开邮件都为不翻译的用户做一次 DOM 遍历。
+   */
+  const htmlPlan = useMemo(() => {
+    if (!baseHtmlDoc || !activeTranslation?.html) return null
+    return planDocumentTranslation(baseHtmlDoc, targetLang)
+  }, [baseHtmlDoc, targetLang, activeTranslation?.html])
+
+  /** 可复用的 HTML 分段译文缓存；老版本只有纯文本译文时返回 null */
+  const htmlCache = useMemo<HtmlTranslationCache | null>(() => {
+    if (!htmlPlan || !activeTranslation?.html) return null
+    return isCacheReusable(activeTranslation.html, htmlPlan.bodyHash) ? activeTranslation.html : null
+  }, [htmlPlan, activeTranslation])
+
+  /** 译文 HTML：只在原文档上替换文本节点，排版与原文一致 */
+  const translatedHtmlDoc = useMemo(() => {
+    if (!htmlCache || !baseHtmlDoc || viewMode === 'original') return ''
+    return applyDocumentTranslation(
+      baseHtmlDoc,
+      htmlCache.segments,
+      targetLang,
+      viewMode === 'bilingual' ? 'bilingual' : 'translated'
+    ).html
+  }, [htmlCache, baseHtmlDoc, targetLang, viewMode])
+
+  const showTranslatedHtml = Boolean(translatedHtmlDoc) && viewMode !== 'original'
+  const showTextTranslation =
+    !showTranslatedHtml && viewMode !== 'original' && Boolean(activeTranslation?.translatedBody)
+  const showOriginalContent =
+    viewMode === 'original' || (!showTranslatedHtml && (viewMode === 'bilingual' || !activeTranslation))
+
+  /**
+   * 翻译入口：优先在 HTML 内部按段翻译（只换文字、不动标签，排版不变）；
+   * 纯文本邮件或 HTML 翻译整体失败时，回退到原来的纯文本译文。
+   */
+  const runTranslation = async (lang: TranslateTargetLang, force: boolean): Promise<void> => {
+    const currentEmail = email
+    if (!currentEmail) return
+    const seq = ++translateSeqRef.current
+    const hideMark = userHiddenRef.current
+    const targetEmailId = currentEmail.id
+    setTranslating(true)
+    setTranslateProgress(null)
+    if (viewMode === 'original') setViewMode('translated')
+
+    const htmlEmail = Boolean(currentEmail.htmlBody?.trim()) && !currentEmail.spamReason
+    const doc = htmlEmail ? buildHtmlDocument(sanitizeEmailHtml(currentEmail.htmlBody || ''), showImages) : ''
+    const plan = doc ? planDocumentTranslation(doc, lang) : null
+    const subjectSource = (currentEmail.subject || '').trim()
+    const subjectSegment =
+      subjectSource && shouldTranslateText(subjectSource, lang) ? { id: 0, source: subjectSource } : null
+
+    try {
+      // 1) 命中本地缓存直接展示；老版本只有纯文本缓存的 HTML 邮件会再补一次 HTML 译文
+      if (!force) {
+        const cached = await window.mailAgent.ai.getTranslation(targetEmailId, lang).catch(() => null)
+        if (translateSeqRef.current !== seq) return
+        if (cached) {
+          setTranslation(cached)
+          const cacheMatches = Boolean(plan && cached.html && isCacheReusable(cached.html, plan.bodyHash))
+          if (!plan || cacheMatches) {
+            setViewMode('translated')
+            return
+          }
+        }
+      }
+
+      const segments = plan ? (subjectSegment ? [subjectSegment, ...plan.segments] : plan.segments) : []
+      if (!plan || segments.length === 0) {
+        // 纯文本邮件：沿用原来的整段翻译
+        if (!plan) {
+          const result = await window.mailAgent.ai.translateEmail(targetEmailId, lang, force)
+          if (translateSeqRef.current !== seq) return
+          setTranslation(result)
+          // 用户在翻译过程中点了「原文」就保持原样，否则显示译文
+          if (userHiddenRef.current === hideMark) {
+            setViewMode((prev) => (prev === 'bilingual' ? 'bilingual' : 'translated'))
+          }
+          return
+        }
+        // HTML 邮件但没有需要翻译的文字（已是目标语言，或只有图片/数字）
+        onNotify?.(plan.skipped > 0 ? '正文已经是目标语言，无需翻译' : '这封邮件没有可翻译的文字')
+        setViewMode('original')
+        return
+      }
+
+      // 2) 分批翻译 HTML 片段，逐批回报进度
+      const batches = buildTranslationBatches(segments)
+      const collected: Array<{ id: number; text: string }> = []
+      let detectedSourceLang = ''
+      let failedBatches = 0
+      let lastError: unknown = null
+      setTranslateProgress({ done: 0, total: batches.length })
+      for (let index = 0; index < batches.length; index++) {
+        if (translateSeqRef.current !== seq) return
+        let response: Awaited<ReturnType<typeof window.mailAgent.ai.translateHtmlBatch>> | null = null
+        // 单批失败（模型偶发返回坏 JSON）时重试一次，避免整封邮件留下半截原文
+        for (let attempt = 0; attempt < 2 && !response; attempt++) {
+          try {
+            response = await window.mailAgent.ai.translateHtmlBatch(lang, {
+              context: [subjectSource, plan.context].filter(Boolean).join('\n'),
+              segments: batches[index].segments
+            })
+          } catch (err) {
+            lastError = err
+            if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 400))
+          }
+        }
+        if (translateSeqRef.current !== seq) return
+        if (response) {
+          if (!detectedSourceLang && response.detectedSourceLang) detectedSourceLang = response.detectedSourceLang
+          collected.push(...response.translations)
+        } else {
+          failedBatches += 1
+        }
+        setTranslateProgress({ done: index + 1, total: batches.length })
+      }
+      if (collected.length === 0) {
+        throw lastError instanceof Error ? lastError : new Error('AI 未返回译文')
+      }
+
+      // 3) 把译文写回原 DOM，生成缓存（只存分段译文，不存整份 HTML）
+      const transcript = mergeBatchTranscripts([collected])
+      const bodySegments = plan.segments
+        .filter((segment) => transcript.has(segment.id))
+        .map((segment) => ({ id: segment.id, source: segment.source, target: transcript.get(segment.id) || '' }))
+      const htmlCacheResult: HtmlTranslationCache = {
+        version: HTML_TRANSLATE_VERSION,
+        htmlHash: plan.bodyHash,
+        skipped: plan.skipped,
+        truncated: plan.truncated,
+        translatedSubject: transcript.get(0) || undefined,
+        segments: bodySegments
+      }
+      const rendered = applyDocumentTranslation(doc, htmlCacheResult.segments, lang, 'translated')
+      const result: EmailTranslationResult = {
+        emailId: targetEmailId,
+        targetLang: lang,
+        detectedSourceLang: detectedSourceLang || undefined,
+        translatedSubject: transcript.get(0) || currentEmail.subject || '',
+        translatedBody: htmlToText(rendered.html).trim() || plan.context,
+        truncated: plan.truncated,
+        translatedAt: new Date().toISOString(),
+        html: htmlCacheResult
+      }
+      setTranslation(result)
+      if (userHiddenRef.current === hideMark) {
+        setViewMode((prev) => (prev === 'bilingual' ? 'bilingual' : 'translated'))
+      }
+      void window.mailAgent.ai.saveHtmlTranslation(result).catch(() => {})
+      if (failedBatches > 0) {
+        onNotify?.('有 ' + failedBatches + '/' + batches.length + ' 批内容未能翻译，已保留原文')
+      } else if (bodySegments.length < plan.segments.length) {
+        onNotify?.('有 ' + (plan.segments.length - bodySegments.length) + ' 段译文格式异常，已保留原文')
+      }
+    } catch (err) {
+      if (translateSeqRef.current !== seq) return
+      if (!activeTranslation) setViewMode('original')
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      if (translateSeqRef.current === seq) {
+        setTranslating(false)
+        setTranslateProgress(null)
+      }
+    }
+  }
+
+  const runTranslationRef = useRef(runTranslation)
+  runTranslationRef.current = runTranslation
 
   useEffect(() => {
     translateSeqRef.current += 1
     setTranslation(null)
     setTranslating(false)
+    setTranslateProgress(null)
     setViewMode('original')
     setCopied(false)
 
-    if (!email?.id) return
+    const emailId = email?.id
+    if (!emailId) {
+      lastEmailIdRef.current = null
+      return
+    }
+    if (lastEmailIdRef.current !== emailId) {
+      lastEmailIdRef.current = emailId
+      pendingLangRunRef.current = null
+    }
     let cancelled = false
     void window.mailAgent.ai
-      .getTranslation(email.id, targetLang)
+      .getTranslation(emailId, targetLang)
       .then((cached) => {
-        if (cancelled || !cached) return
-        setTranslation(cached)
+        if (cancelled) return
+        // 用户刚切换语言：无论有没有缓存都重新走一遍翻译（缓存命中会瞬间返回）
+        if (pendingLangRunRef.current === targetLang) {
+          pendingLangRunRef.current = null
+          void runTranslationRef.current(targetLang, false)
+          return
+        }
+        if (cached) setTranslation(cached)
       })
-      .catch(() => {})
+      .catch(() => {
+        // 读缓存失败（例如首次使用、数据库还没写入）也要继续翻译，不能让切换语言变成空操作
+        if (pendingLangRunRef.current === targetLang) {
+          pendingLangRunRef.current = null
+          void runTranslationRef.current(targetLang, false)
+        }
+      })
 
     return () => {
       cancelled = true
     }
   }, [email?.id, targetLang])
 
-  const handleTranslate = async (lang: TranslateTargetLang = targetLang, force = false): Promise<void> => {
-    if (!email) return
-    const seq = ++translateSeqRef.current
-    const targetEmailId = email.id
-    setTranslating(true)
-    if (viewMode === 'original') setViewMode('translated')
-    try {
-      const res = await window.mailAgent.ai.translateEmail(targetEmailId, lang, force)
-      if (translateSeqRef.current !== seq) return
-      setTranslation(res)
-      setViewMode((prev) => (prev === 'bilingual' ? 'bilingual' : 'translated'))
-    } catch (err) {
-      if (translateSeqRef.current !== seq) return
-      if (!translation) setViewMode('original')
-      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      if (translateSeqRef.current === seq) setTranslating(false)
-    }
-  }
-
   const handleLanguageChange = (nextLang: TranslateTargetLang): void => {
-    setTargetLang(nextLang)
+    if (nextLang === targetLang) return
     try {
       window.localStorage.setItem(TRANSLATE_LANG_STORAGE_KEY, nextLang)
     } catch {
       // ignore storage errors
     }
-    void handleTranslate(nextLang, false)
+    pendingLangRunRef.current = nextLang
+    setTargetLang(nextLang)
+  }
+
+  /** 用户主动收起译文 */
+  const hideTranslation = (): void => {
+    userHiddenRef.current += 1
+    setViewMode('original')
+  }
+
+  const handleTranslateClick = (): void => {
+    if (translating) return
+    if (viewMode !== 'original' && activeTranslation) {
+      hideTranslation()
+      return
+    }
+    if (activeTranslation && (htmlCache || !canUseHtml)) {
+      setViewMode('translated')
+      return
+    }
+    void runTranslation(targetLang, false)
   }
 
   const handleCopyTranslation = async (): Promise<void> => {
-    if (!translation) return
-    const text = translation.translatedSubject
-      ? `${translation.translatedSubject}\n\n${translation.translatedBody}`
-      : translation.translatedBody
+    if (!activeTranslation) return
+    const text = activeTranslation.translatedSubject
+      ? activeTranslation.translatedSubject + '\n\n' + activeTranslation.translatedBody
+      : activeTranslation.translatedBody
     try {
       await navigator.clipboard.writeText(text)
       setCopied(true)
@@ -209,11 +459,6 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
       onNotify?.('复制失败：' + (err instanceof Error ? err.message : String(err)), 'error')
     }
   }
-
-  const sanitizedHtmlDoc = useMemo(() => {
-    if (!email?.htmlBody) return ''
-    return buildHtmlDocument(email.htmlBody, showImages)
-  }, [email?.htmlBody, showImages])
 
   const hasRemoteImages = useMemo(() => {
     if (!email?.htmlBody) return false
@@ -231,7 +476,6 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
   }
 
   const catMeta = email.aiCategory ? AI_CATEGORY_META[email.aiCategory] : null
-  const isSpam = Boolean(email.spamReason)
 
   return (
     <main className="flex-1 h-full flex flex-col bg-[var(--bg)] min-w-0">
@@ -279,30 +523,20 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
 
         <div className="flex flex-wrap items-center gap-1 app-no-drag">
           <button
-            onClick={() => {
-              if (translating) return
-              if (translation && viewMode !== 'original') {
-                setViewMode('original')
-              } else if (translation && viewMode === 'original') {
-                setViewMode('translated')
-              } else {
-                void handleTranslate(targetLang, false)
-              }
-            }}
+            onClick={handleTranslateClick}
             disabled={translating}
-            title="使用 AI 翻译此邮件"
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] disabled:opacity-40 transition-colors ${
-              translation && viewMode !== 'original'
+            title="使用 AI 翻译此邮件（HTML 正文保留原排版）"
+            className={'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] disabled:opacity-40 transition-colors ' +
+              (activeTranslation && viewMode !== 'original'
                 ? 'bg-[var(--ai-soft)] text-[var(--ai-accent)] font-medium hover:bg-[var(--ai-soft-hover)]'
-                : 'text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-            }`}
+                : 'text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]')}
           >
             {translating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Languages className="w-3.5 h-3.5" />}
             {translating
               ? '翻译中…'
-              : translation && viewMode !== 'original'
+              : activeTranslation && viewMode !== 'original'
                 ? '译文中'
-                : translation
+                : activeTranslation
                   ? '查看译文'
                   : '翻译'}
           </button>
@@ -515,7 +749,7 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
             </div>
           )}
 
-          {viewMode !== 'original' && (translating || translation) && (
+          {viewMode !== 'original' && (translating || activeTranslation) && (
             <div className="rounded-xl p-4 bg-[var(--bg-secondary)] border border-[var(--separator)] space-y-3 select-text">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -523,9 +757,9 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
                     <Languages className="w-3.5 h-3.5" />
                     AI 翻译
                   </span>
-                  {translation?.detectedSourceLang && (
+                  {activeTranslation?.detectedSourceLang && (
                     <span className="text-[11px] px-1.5 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.08] text-[var(--label-secondary)]">
-                      {translation.detectedSourceLang} →
+                      {activeTranslation.detectedSourceLang} →
                     </span>
                   )}
                   <select
@@ -553,19 +787,21 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
                     ).map((tab) => (
                       <button
                         key={tab.id}
-                        onClick={() => setViewMode(tab.id)}
-                        className={`px-2 py-0.5 rounded transition-colors ${
-                          viewMode === tab.id
+                        onClick={() => {
+                          if (tab.id === 'original') hideTranslation()
+                          else setViewMode(tab.id)
+                        }}
+                        className={'px-2 py-0.5 rounded transition-colors ' +
+                          (viewMode === tab.id
                             ? 'bg-[var(--ai-soft)] text-[var(--ai-accent)] font-medium'
-                            : 'text-[var(--label-secondary)] hover:text-[var(--label)]'
-                        }`}
+                            : 'text-[var(--label-secondary)] hover:text-[var(--label)]')}
                       >
                         {tab.label}
                       </button>
                     ))}
                   </div>
 
-                  {translation && (
+                  {activeTranslation && (
                     <button
                       onClick={() => void handleCopyTranslation()}
                       title="复制译文"
@@ -576,16 +812,16 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
                   )}
 
                   <button
-                    onClick={() => void handleTranslate(targetLang, true)}
+                    onClick={() => void runTranslation(targetLang, true)}
                     disabled={translating}
                     title="重新翻译"
                     className="p-1 rounded-md text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${translating ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={'w-3.5 h-3.5' + (translating ? ' animate-spin' : '')} />
                   </button>
 
                   <button
-                    onClick={() => setViewMode('original')}
+                    onClick={hideTranslation}
                     title="收起译文"
                     className="p-1 rounded-md text-[var(--label-secondary)] hover:text-[var(--label)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
                   >
@@ -594,43 +830,85 @@ export const EmailDetail: React.FC<EmailDetailProps> = ({
                 </div>
               </div>
 
-              {translating && !translation ? (
-                <div className="flex items-center gap-2 py-2 text-[13px] text-[var(--label-secondary)]">
-                  <Loader2 className="w-4 h-4 animate-spin text-[var(--ai-accent)]" />
-                  正在翻译邮件内容…
+              {translating && (
+                <div className="flex items-center gap-2 py-1 text-[12px] text-[var(--label-secondary)]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--ai-accent)]" />
+                  {translateProgress
+                    ? '正在分批翻译 HTML 正文…（' + translateProgress.done + '/' + translateProgress.total + '）'
+                    : '正在翻译邮件内容…'}
                 </div>
-              ) : (
-                translation && (
-                  <div className="space-y-2.5">
-                    {translation.translatedSubject && translation.translatedSubject !== email.subject && (
-                      <div className="text-[16px] font-semibold leading-snug pb-2 border-b border-[var(--separator)] text-[var(--label)]">
-                        {translation.translatedSubject}
-                      </div>
-                    )}
-                    <div className="whitespace-pre-wrap text-[14px] leading-7 text-[var(--label)] break-words">
-                      {translation.translatedBody}
+              )}
+
+              {!translating && showTranslatedHtml && htmlCache && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--label-secondary)]">
+                  <span className="inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                    已在 HTML 内翻译 {htmlCache.segments.length} 段，排版与原邮件一致
+                  </span>
+                  {htmlCache.skipped > 0 && <span>跳过 {htmlCache.skipped} 段（已是目标语言）</span>}
+                  {activeTranslation?.truncated && <span>正文较长，只翻译了前面一部分</span>}
+                </div>
+              )}
+
+              {showTranslatedHtml && activeTranslation?.translatedSubject && activeTranslation.translatedSubject !== email.subject && (
+                <div className="text-[13px] font-medium text-[var(--label)]">
+                  译文主题：{activeTranslation.translatedSubject}
+                </div>
+              )}
+
+              {showTextTranslation && activeTranslation && (
+                <div className="space-y-2.5">
+                  {activeTranslation.translatedSubject && activeTranslation.translatedSubject !== email.subject && (
+                    <div className="text-[16px] font-semibold leading-snug pb-2 border-b border-[var(--separator)] text-[var(--label)]">
+                      {activeTranslation.translatedSubject}
                     </div>
-                    {translation.truncated && (
-                      <div className="text-[11px] text-[var(--label-secondary)] pt-1">
-                        邮件正文较长，已翻译前 12,000 字。
-                      </div>
-                    )}
+                  )}
+                  <div className="whitespace-pre-wrap text-[14px] leading-7 text-[var(--label)] break-words">
+                    {activeTranslation.translatedBody}
                   </div>
-                )
+                  {activeTranslation.truncated && (
+                    <div className="text-[11px] text-[var(--label-secondary)] pt-1">
+                      邮件正文较长，已翻译前 12,000 字。
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {showTranslatedHtml && activeTranslation?.translatedBody && (
+                <details className="text-[12px]">
+                  <summary className="cursor-pointer select-none text-[11px] text-[var(--label-secondary)] hover:text-[var(--label)]">
+                    查看纯文本译文
+                  </summary>
+                  <div className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap text-[13px] leading-6 text-[var(--label)] break-words">
+                    {activeTranslation.translatedBody}
+                  </div>
+                </details>
               )}
             </div>
           )}
 
-          {(viewMode === 'original' || viewMode === 'bilingual' || !translation) && (
+          {showTranslatedHtml && (
             <div className="pt-1 select-text">
-              {viewMode === 'bilingual' && translation && (
+              <iframe
+                title="email-html-translated"
+                sandbox="allow-popups"
+                srcDoc={translatedHtmlDoc}
+                className="w-full rounded-lg bg-white border border-[var(--separator)]"
+                style={{ height: 'max(420px, calc(100vh - 320px))' }}
+              />
+            </div>
+          )}
+
+          {showOriginalContent && (
+            <div className="pt-1 select-text">
+              {viewMode === 'bilingual' && !showTranslatedHtml && activeTranslation && (
                 <div className="text-[11px] font-medium text-[var(--label-secondary)] mb-2">原文内容</div>
               )}
               {email.htmlBody && !isSpam ? (
                 <iframe
                   title="email-html-content"
                   sandbox="allow-popups"
-                  srcDoc={sanitizedHtmlDoc}
+                  srcDoc={baseHtmlDoc}
                   className="w-full rounded-lg bg-white border border-[var(--separator)]"
                   style={{ height: 'max(420px, calc(100vh - 320px))' }}
                 />

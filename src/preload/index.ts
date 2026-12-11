@@ -15,6 +15,8 @@ import type {
   EmailMessage,
   EmailTranslationResult,
   FolderCounts,
+  HtmlTranslationBatchRequest,
+  HtmlTranslationBatchResult,
   ICloudSyncConfig,
   ICloudSyncResult,
   ICloudSyncStatus,
@@ -171,7 +173,15 @@ export const mailAgentApi = {
       emailId: string,
       targetLang: TranslateTargetLang,
       force?: boolean
-    ): Promise<EmailTranslationResult> => ipcRenderer.invoke('ai:translateEmail', emailId, targetLang, force)
+    ): Promise<EmailTranslationResult> => ipcRenderer.invoke('ai:translateEmail', emailId, targetLang, force),
+    /** 分批翻译 HTML 正文片段（保留 [[n]] 内联标记），用于「在 HTML 里直接翻译」 */
+    translateHtmlBatch: (
+      targetLang: TranslateTargetLang,
+      request: HtmlTranslationBatchRequest
+    ): Promise<HtmlTranslationBatchResult> => ipcRenderer.invoke('ai:translateHtmlBatch', targetLang, request),
+    /** 保存 HTML 分段译文缓存，下次打开邮件无需重新请求模型 */
+    saveHtmlTranslation: (result: EmailTranslationResult): Promise<EmailTranslationResult> =>
+      ipcRenderer.invoke('ai:saveHtmlTranslation', result)
   },
   rules: {
     list: (): Promise<AiRule[]> => ipcRenderer.invoke('rules:list'),
