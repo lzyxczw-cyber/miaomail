@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   Account,
   AccountInput,
@@ -9,6 +9,8 @@ import type {
   AiConfig,
   AiRule,
   AppPreferences,
+  ContactListResult,
+  ContactSuggestion,
   Draft,
   EmailListFilter,
   EmailListResult,
@@ -36,6 +38,18 @@ export interface PickedAttachment {
   contentType: string
   size: number
   path: string
+}
+
+export interface StageAttachmentsResult {
+  attachments: PickedAttachment[]
+  errors: string[]
+}
+
+/** 拖拽进来的虚拟文件（没有磁盘路径）改用内容上传 */
+export interface DroppedFilePayload {
+  filename: string
+  contentType?: string
+  base64: string
 }
 
 export const mailAgentApi = {
@@ -108,6 +122,26 @@ export const mailAgentApi = {
   },
   attachments: {
     pick: (): Promise<PickedAttachment[]> => ipcRenderer.invoke('attachments:pick'),
+    /** 拖拽添加：按本地路径暂存 */
+    stagePaths: (paths: string[]): Promise<StageAttachmentsResult> =>
+      ipcRenderer.invoke('attachments:stagePaths', paths),
+    /** 拖拽添加：按文件内容暂存（网页图片、照片等没有本地路径的拖拽） */
+    stageFiles: (files: DroppedFilePayload[]): Promise<StageAttachmentsResult> =>
+      ipcRenderer.invoke('attachments:stageFiles', files),
+    /**
+     * 取拖拽文件在磁盘上的真实路径（Electron 32 起不再提供 File.path）。
+     * 拿不到路径时返回空字符串，渲染进程会改用 stageFiles 传内容。
+     */
+    pathsForFiles: (files: unknown[]): string[] => {
+      if (!Array.isArray(files)) return []
+      return files.map((file) => {
+        try {
+          return webUtils.getPathForFile(file as Parameters<typeof webUtils.getPathForFile>[0]) || ''
+        } catch {
+          return ''
+        }
+      })
+    },
     open: (emailId: string, attachmentId: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('attachments:open', emailId, attachmentId),
     save: (
@@ -137,6 +171,15 @@ export const mailAgentApi = {
       attachments?: Array<{ id?: string; filename: string; contentType: string; size: number; path?: string }>
     }): Promise<Draft> => ipcRenderer.invoke('drafts:save', input),
     delete: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('drafts:delete', id)
+  },
+  contacts: {
+    /** 收件人联想：空查询返回最近联系人 */
+    search: (query: string, limit?: number): Promise<ContactSuggestion[]> =>
+      ipcRenderer.invoke('contacts:search', query, limit),
+    /** 通讯录管理页：支持搜索与分页 */
+    list: (query?: string, limit?: number, offset?: number): Promise<ContactListResult> =>
+      ipcRenderer.invoke('contacts:list', query, limit, offset),
+    remove: (email: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('contacts:remove', email)
   },
   ai: {
     listModels: (input: Pick<AiConfig, 'provider' | 'baseUrl' | 'apiKey'>): Promise<string[]> =>

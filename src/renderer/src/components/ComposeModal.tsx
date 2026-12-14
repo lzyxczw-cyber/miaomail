@@ -4,6 +4,7 @@ import DOMPurify from 'dompurify'
 import type { Account, Draft, EmailAttachment, EmailMessage } from '@shared/types'
 import { escapeHtml, htmlToText, plainTextToHtml } from '@shared/html'
 import { RichTextEditor } from './RichTextEditor'
+import { RecipientField } from './RecipientField'
 
 interface ComposeModalProps {
   accounts: Account[]
@@ -11,6 +12,8 @@ interface ComposeModalProps {
   replyAll?: boolean
   forwardOf?: EmailMessage | null
   initialDraft?: Draft | null
+  /** 从通讯录直接写信时预填的收件人 */
+  initialTo?: string
   autoGenerateAi?: boolean
   defaultAccountId?: string
   onClose: () => void
@@ -76,12 +79,48 @@ function findInvalidRecipients(raw: string): string[] {
     .filter((item) => !isValidEmailToken(item))
 }
 
+/** 与主进程 attachments 服务的限制保持一致 */
+const MAX_ATTACHMENT_COUNT = 20
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+/** 只把文件拖拽（而不是拖文字/选中内容）当成加附件 */
+function hasFileDrag(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind === 'file') return true
+    }
+  }
+  return Array.from(dataTransfer.types || []).includes('Files')
+}
+
+/** 读成 base64（只用于没有本地路径的拖拽文件，例如网页图片） */
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'))
+    reader.onload = () => {
+      const result = String(reader.result || '')
+      const comma = result.indexOf(',')
+      resolve(comma >= 0 ? result.slice(comma + 1) : '')
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+function summarizeErrors(messages: string[]): string {
+  if (messages.length === 0) return ''
+  if (messages.length <= 2) return messages.join('；')
+  return messages.slice(0, 2).join('；') + '；等 ' + messages.length + ' 个文件'
+}
+
 export const ComposeModal: React.FC<ComposeModalProps> = ({
   accounts,
   replyToEmail,
   replyAll = false,
   forwardOf,
   initialDraft,
+  initialTo,
   autoGenerateAi,
   defaultAccountId,
   onClose,
@@ -111,8 +150,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         bcc: ''
       }
     }
+    if (initialTo) return { to: initialTo, cc: '', bcc: '' }
     return { to: '', cc: '', bcc: '' }
-  }, [initialDraft, replyAll, replyToEmail, selfAddress])
+  }, [initialDraft, initialTo, replyAll, replyToEmail, selfAddress])
 
   const initialSubject = useMemo(() => {
     if (initialDraft) return initialDraft.subject
@@ -145,6 +185,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const [attachments, setAttachments] = useState<PickedAttachment[]>(() =>
     toStaged((initialDraft?.attachments || []) as Array<EmailAttachment & { path?: string }>)
   )
+  const [dragActive, setDragActive] = useState(false)
+  const [stagingDrop, setStagingDrop] = useState(false)
+  const dropZoneRef = useRef<HTMLDivElement | null>(null)
   const [generating, setGenerating] = useState(false)
   const [sending, setSending] = useState(false)
   const [savingDraft, setSavingDraft] = useState(false)
@@ -207,14 +250,130 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /** 把新附件并入列表：超出上限的文件立刻从暂存目录删掉，避免留下垃圾 */
+  const mergeAttachments = (incoming: PickedAttachment[]): void => {
+    if (incoming.length === 0) return
+    const room = Math.max(0, MAX_ATTACHMENT_COUNT - attachments.length)
+    if (room === 0) {
+      void window.mailAgent.attachments.discard(incoming)
+      setError('附件最多 ' + MAX_ATTACHMENT_COUNT + ' 个，请先移除一些再添加')
+      return
+    }
+    if (incoming.length > room) {
+      void window.mailAgent.attachments.discard(incoming.slice(room))
+      setError('附件最多 ' + MAX_ATTACHMENT_COUNT + ' 个，本次只添加了前 ' + room + ' 个')
+    }
+    setAttachments((prev) => [...prev, ...incoming.slice(0, room)])
+  }
+
   const pickAttachments = async () => {
     try {
       const picked = await window.mailAgent.attachments.pick()
-      if (picked.length > 0) setAttachments((prev) => [...prev, ...picked])
+      if (picked.length > 0) mergeAttachments(picked)
     } catch (err) {
       notifyError(err)
     }
   }
+
+  /** 拖拽添加附件：优先用本地路径，拿不到路径（网页图片/照片）时改传文件内容 */
+  const stageDroppedFiles = async (files: File[]): Promise<void> => {
+    if (files.length === 0) return
+    setError(null)
+    const tooLarge = files.filter((file) => file.size > MAX_ATTACHMENT_BYTES)
+    const usable = files.filter((file) => file.size <= MAX_ATTACHMENT_BYTES)
+    const messages: string[] = tooLarge.map((file) => '「' + file.name + '」超过 25 MB 上限')
+    if (usable.length === 0) {
+      setError(messages.join('；'))
+      return
+    }
+    setStagingDrop(true)
+    const staged: PickedAttachment[] = []
+    try {
+      const paths = window.mailAgent.attachments.pathsForFiles(usable)
+      const localPaths: string[] = []
+      const virtualFiles: File[] = []
+      usable.forEach((file, index) => {
+        const resolved = paths[index]
+        if (resolved) localPaths.push(resolved)
+        else virtualFiles.push(file)
+      })
+
+      if (localPaths.length > 0) {
+        const result = await window.mailAgent.attachments.stagePaths(localPaths)
+        staged.push(...result.attachments)
+        messages.push(...result.errors)
+      }
+      if (virtualFiles.length > 0) {
+        const payload = await Promise.all(
+          virtualFiles.map(async (file) => ({
+            filename: file.name || 'attachment',
+            contentType: file.type || undefined,
+            base64: await fileToBase64(file)
+          }))
+        )
+        const result = await window.mailAgent.attachments.stageFiles(payload)
+        staged.push(...result.attachments)
+        messages.push(...result.errors)
+      }
+
+      mergeAttachments(staged)
+      if (messages.length > 0) setError(summarizeErrors(messages))
+    } catch (err) {
+      // 中途失败时把已经暂存的部分清掉，避免 outbox 里留下没人引用的副本
+      if (staged.length > 0) void window.mailAgent.attachments.discard(staged)
+      setError('添加拖拽的文件失败：' + (err instanceof Error ? err.message : String(err)))
+    } finally {
+      setStagingDrop(false)
+    }
+  }
+
+  const resetDrag = (): void => setDragActive(false)
+
+  const handleDragEnter = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (!hasFileDrag(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    setDragActive(true)
+  }
+
+  const handleDragOver = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (!hasFileDrag(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'copy'
+    if (!dragActive) setDragActive(true)
+  }
+
+  const handleDragLeave = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (!hasFileDrag(event.dataTransfer)) return
+    event.preventDefault()
+    // 在窗口内部元素之间移动时不要闪掉提示层
+    const next = event.relatedTarget as Node | null
+    if (next && dropZoneRef.current?.contains(next)) return
+    resetDrag()
+  }
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (!hasFileDrag(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    resetDrag()
+    const files = Array.from(event.dataTransfer.files || [])
+    void stageDroppedFiles(files)
+  }
+
+  useEffect(() => {
+    // 拖出窗口或拖拽被取消时没有 leave 事件，兜底收起提示层
+    const reset = (): void => setDragActive(false)
+    window.addEventListener('dragend', reset)
+    window.addEventListener('blur', reset)
+    document.addEventListener('drop', reset)
+    return () => {
+      window.removeEventListener('dragend', reset)
+      window.removeEventListener('blur', reset)
+      document.removeEventListener('drop', reset)
+    }
+  }, [])
 
   const removeAttachment = (index: number) => {
     const target = attachments[index]
@@ -317,8 +476,15 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-3">
-      <div className="w-full max-w-[min(900px,94vw)] h-[min(88vh,860px)] rounded-2xl bg-[var(--bg)] border border-[var(--separator)] shadow-2xl overflow-hidden flex flex-col">
+    <div
+      ref={dropZoneRef}
+      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-3"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <div className="relative w-full max-w-[min(900px,94vw)] h-[min(88vh,860px)] rounded-2xl bg-[var(--bg)] border border-[var(--separator)] shadow-2xl overflow-hidden flex flex-col">
         <div className="px-5 py-3 border-b border-[var(--separator)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <h3 className="text-[15px] font-semibold">
@@ -380,37 +546,23 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <label className="w-14 text-[12px] text-[var(--label-secondary)]">收件人</label>
-                <input
-                  type="text"
-                  required
+                <RecipientField
                   value={to}
-                  onChange={(e) => setTo(e.target.value)}
+                  onChange={setTo}
+                  required
                   placeholder="recipient@example.com，多个地址用逗号分隔"
-                  className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
                 />
               </div>
               {showCc && (
                 <div className="flex items-center gap-2">
                   <label className="w-14 text-[12px] text-[var(--label-secondary)]">抄送</label>
-                  <input
-                    type="text"
-                    value={cc}
-                    onChange={(e) => setCc(e.target.value)}
-                    placeholder="cc@example.com"
-                    className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
-                  />
+                  <RecipientField value={cc} onChange={setCc} placeholder="cc@example.com" />
                 </div>
               )}
               {showBcc && (
                 <div className="flex items-center gap-2">
                   <label className="w-14 text-[12px] text-[var(--label-secondary)]">密送</label>
-                  <input
-                    type="text"
-                    value={bcc}
-                    onChange={(e) => setBcc(e.target.value)}
-                    placeholder="bcc@example.com"
-                    className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--separator)] text-[13px] focus:border-[var(--tint)] focus:outline-none"
-                  />
+                  <RecipientField value={bcc} onChange={setBcc} placeholder="bcc@example.com" />
                 </div>
               )}
               <div className="flex items-center gap-2">
@@ -506,11 +658,16 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               <button
                 type="button"
                 onClick={pickAttachments}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10"
+                disabled={stagingDrop}
+                title="添加附件（也可以直接把文件拖进窗口）"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] bg-[var(--bg-secondary)] hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50"
               >
-                <Paperclip className="w-3.5 h-3.5" />
+                {stagingDrop ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Paperclip className="w-3.5 h-3.5" />}
                 添加附件
               </button>
+              {attachments.length === 0 && (
+                <span className="text-[10px] text-[var(--label-secondary)] hidden md:inline">可拖拽文件到窗口</span>
+              )}
               <span className="text-[11px] text-[var(--label-secondary)] hidden sm:inline">
                 {plainBody.length} 字
               </span>
@@ -535,6 +692,16 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             </div>
           </div>
         </form>
+
+        {dragActive && (
+          <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[var(--tint)] bg-[var(--bg)]/90 backdrop-blur-sm pointer-events-none">
+            <div className="w-12 h-12 rounded-full bg-[var(--tint-soft)] flex items-center justify-center">
+              <Paperclip className="w-6 h-6 text-[var(--tint-text)]" />
+            </div>
+            <div className="text-[14px] font-medium">松开即可添加附件</div>
+            <div className="text-[11px] text-[var(--label-secondary)]">单个文件不超过 25 MB，最多 20 个</div>
+          </div>
+        )}
       </div>
     </div>
   )

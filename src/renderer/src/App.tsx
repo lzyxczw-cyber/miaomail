@@ -6,6 +6,7 @@ import { EmailList } from './components/EmailList'
 import { EmailDetail } from './components/EmailDetail'
 import { AccountModal } from './components/AccountModal'
 import { ComposeModal } from './components/ComposeModal'
+import { ContactsModal } from './components/ContactsModal'
 import { SettingsModal } from './components/SettingsModal'
 import { InboxChatDrawer } from './components/InboxChatDrawer'
 
@@ -76,6 +77,8 @@ export default function App() {
     replyAll?: boolean
     forwardOf?: EmailMessage | null
     draft?: Draft | null
+    /** 从通讯录直接写信时预填的收件人 */
+    to?: string
     autoAi?: boolean
     defaultAccountId?: string
   }>({ open: false })
@@ -84,6 +87,7 @@ export default function App() {
     tab: 'ai' | 'rules' | 'mcp' | 'notify' | 'icloud'
   }>({ open: false, tab: 'ai' })
   const [showChat, setShowChat] = useState(false)
+  const [showContacts, setShowContacts] = useState(false)
 
   const requestSeq = useRef(0)
   const selectedEmailIdRef = useRef<string | null>(null)
@@ -505,6 +509,7 @@ export default function App() {
         onDeleteAccount={handleDeleteAccount}
         onOpenSettings={(tab = 'ai') => setSettingsModal({ open: true, tab })}
         onOpenChat={() => setShowChat(true)}
+        onOpenContacts={() => setShowContacts(true)}
       />
 
       <EmailList
@@ -673,6 +678,7 @@ export default function App() {
           replyAll={composeState.replyAll}
           forwardOf={composeState.forwardOf}
           initialDraft={composeState.draft}
+          initialTo={composeState.to}
           autoGenerateAi={composeState.autoAi}
           defaultAccountId={composeState.defaultAccountId || composeState.draft?.accountId || composeState.replyTo?.accountId}
           onClose={() => setComposeState({ open: false })}
@@ -692,6 +698,21 @@ export default function App() {
           onMcpUpdated={(status) => setMcpStatus(status)}
           notify={notify}
           notifyError={notifyError}
+        />
+      )}
+
+      {showContacts && (
+        <ContactsModal
+          onClose={() => setShowContacts(false)}
+          onComposeTo={(email) => {
+            setShowContacts(false)
+            if (accounts.length === 0) {
+              setAccountModal({ open: true })
+              return
+            }
+            setComposeState({ open: true, to: email, defaultAccountId: selectedAccountId })
+          }}
+          notify={notify}
         />
       )}
 

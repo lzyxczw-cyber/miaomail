@@ -13,6 +13,7 @@ import {
   MessageSquareText,
   Reply,
   Mail,
+  Users,
   Trash2,
   Pencil,
   MoreHorizontal,
@@ -42,6 +43,7 @@ interface SidebarProps {
   onDeleteAccount: (account: Account) => Promise<void>
   onOpenSettings: (tab?: 'ai' | 'rules' | 'mcp' | 'notify' | 'icloud') => void
   onOpenChat: () => void
+  onOpenContacts: () => void
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -58,7 +60,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRetrySync,
   onDeleteAccount,
   onOpenSettings,
-  onOpenChat
+  onOpenChat,
+  onOpenContacts
 }) => {
   const [menuFor, setMenuFor] = useState<string | null>(null)
 
@@ -195,6 +198,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               回收站
             </span>
             {counts.trash > 0 && <span className="text-[11px] text-[var(--label-secondary)]">{counts.trash}</span>}
+          </button>
+
+          <button
+            onClick={onOpenContacts}
+            className={`${itemBase} ${itemInactive} mt-1`}
+            title="通讯录：写邮件时自动联想收件人"
+          >
+            <span className="flex items-center gap-2">
+              <Users className="w-4 h-4 opacity-80" />
+              通讯录
+            </span>
           </button>
         </div>
 

@@ -32,7 +32,13 @@ import type { MailService } from './services/mail'
 import type { AiService } from './services/ai'
 import type { LocalMcpService } from './services/mcp'
 import type { ICloudSyncService } from './services/icloud-sync'
-import { removeStagedAttachments, resolveAttachmentPath, stageOutgoingAttachment } from './services/attachments'
+import {
+  removeStagedAttachments,
+  resolveAttachmentPath,
+  stageOutgoingAttachment,
+  stageOutgoingBuffers,
+  stageOutgoingPaths
+} from './services/attachments'
 
 export interface IpcRuntimeHooks {
   updateDockBadge: () => void
@@ -421,6 +427,18 @@ export function registerIpcHandlers(
     if (result.canceled || result.filePaths.length === 0) return []
     return result.filePaths.map((filePath) => stageOutgoingAttachment(filePath))
   })
+  // 拖拽添加附件：按本地路径暂存（Drop 进来的真实文件）
+  ipcMain.handle('attachments:stagePaths', (_e, paths: unknown) =>
+    stageOutgoingPaths(Array.isArray(paths) ? paths.map((item) => String(item ?? '')) : [])
+  )
+  // 拖拽添加附件：按内容暂存（网页/照片等没有磁盘路径的虚拟文件）
+  ipcMain.handle('attachments:stageFiles', (_e, files: unknown) =>
+    stageOutgoingBuffers(
+      Array.isArray(files)
+        ? (files as Array<{ filename?: string; contentType?: string; base64?: string }>)
+        : []
+    )
+  )
   ipcMain.handle('attachments:open', async (_e, emailId: string, attachmentId: string) => {
     const resolved = resolveAttachmentPath(emailId, attachmentId)
     if (!resolved) return { ok: false, error: '附件文件不存在（可能已被清理）' }
@@ -483,6 +501,15 @@ export function registerIpcHandlers(
     db.deleteDraft(id)
     return { ok: true }
   })
+
+  // ---------- Contacts（本地通讯录） ----------
+  ipcMain.handle('contacts:search', (_e, query: string, limit?: number) =>
+    db.searchContacts(String(query ?? ''), Number(limit) || 8)
+  )
+  ipcMain.handle('contacts:list', (_e, query?: string, limit?: number, offset?: number) =>
+    db.listContacts(String(query ?? ''), Number(limit) || 200, Number(offset) || 0)
+  )
+  ipcMain.handle('contacts:remove', (_e, email: string) => ({ ok: db.deleteContact(String(email ?? '')) }))
 
   // ---------- AI ----------
   ipcMain.handle('ai:listModels', (_e, input: Pick<AiConfig, 'provider' | 'baseUrl' | 'apiKey'>) => ai.listModels(input))

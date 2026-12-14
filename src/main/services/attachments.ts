@@ -4,7 +4,15 @@ import crypto from 'crypto'
 import { app } from 'electron'
 import type { EmailAttachment, OutgoingAttachmentInput } from '@shared/types'
 
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+/** 一次拖拽/选择最多处理的文件数，避免一次拖入整个文件夹 */
+export const MAX_ATTACHMENTS_PER_OPERATION = 30
+
+export interface StageAttachmentsResult {
+  attachments: OutgoingAttachmentInput[]
+  errors: string[]
+}
 
 function rootDir(): string {
   const dir = path.join(app.getPath('userData'), 'attachments')
@@ -76,6 +84,26 @@ export function removeEmailAttachments(emailId: string): void {
   }
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB'
+  return (bytes / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+/** 把内存里的文件写入受控暂存目录（拖拽时没有本地路径的虚拟文件走这里） */
+function writeStagedAttachment(filename: string, contentType: string, content: Buffer): OutgoingAttachmentInput {
+  const dir = stagingDir()
+  const target = path.join(dir, crypto.randomUUID() + '__' + safeFilename(filename))
+  fs.writeFileSync(target, content, { mode: 0o600 })
+  return {
+    id: crypto.randomUUID(),
+    filename: safeFilename(filename),
+    contentType: contentType || 'application/octet-stream',
+    size: content.length,
+    path: target
+  }
+}
+
 /** 把待发送附件复制到受控暂存目录，返回可持久化的路径 */
 export function stageOutgoingAttachment(sourcePath: string): OutgoingAttachmentInput {
   const stat = fs.statSync(sourcePath)
@@ -92,6 +120,80 @@ export function stageOutgoingAttachment(sourcePath: string): OutgoingAttachmentI
     size: stat.size,
     path: target
   }
+}
+
+/**
+ * 拖拽添加附件：按磁盘路径批量暂存。
+ * 单个文件失败只跳过该文件，不影响同一批里的其他文件。
+ */
+export function stageOutgoingPaths(paths: string[]): StageAttachmentsResult {
+  const attachments: OutgoingAttachmentInput[] = []
+  const errors: string[] = []
+  const all = Array.isArray(paths) ? paths.map((item) => String(item ?? '')) : []
+  if (all.length > MAX_ATTACHMENTS_PER_OPERATION) {
+    errors.push('一次最多添加 ' + MAX_ATTACHMENTS_PER_OPERATION + ' 个附件')
+  }
+
+  for (const raw of all.slice(0, MAX_ATTACHMENTS_PER_OPERATION)) {
+    const sourcePath = String(raw || '').trim()
+    if (!sourcePath) continue
+    const label = path.basename(sourcePath) || sourcePath
+    try {
+      if (!path.isAbsolute(sourcePath)) {
+        errors.push('「' + label + '」不是本地文件路径，无法添加')
+        continue
+      }
+      const stat = fs.statSync(sourcePath)
+      if (!stat.isFile()) {
+        errors.push('「' + label + '」是文件夹，只有文件可以作为附件')
+        continue
+      }
+      if (stat.size > MAX_ATTACHMENT_BYTES) {
+        errors.push('「' + label + '」有 ' + formatBytes(stat.size) + '，超过 25 MB 上限')
+        continue
+      }
+      attachments.push(stageOutgoingAttachment(sourcePath))
+    } catch (err) {
+      errors.push('「' + label + '」读取失败：' + (err instanceof Error ? err.message : String(err)))
+    }
+  }
+
+  return { attachments, errors }
+}
+
+/**
+ * 拖拽添加附件：文件内容以 base64 传入（从网页或照片拖出来的虚拟文件没有磁盘路径）。
+ */
+export function stageOutgoingBuffers(
+  items: Array<{ filename?: string; contentType?: string; base64?: string }>
+): StageAttachmentsResult {
+  const attachments: OutgoingAttachmentInput[] = []
+  const errors: string[] = []
+  const all = Array.isArray(items) ? items : []
+  if (all.length > MAX_ATTACHMENTS_PER_OPERATION) {
+    errors.push('一次最多添加 ' + MAX_ATTACHMENTS_PER_OPERATION + ' 个附件')
+  }
+
+  for (const item of all.slice(0, MAX_ATTACHMENTS_PER_OPERATION)) {
+    const filename = safeFilename(String(item?.filename || 'attachment'))
+    try {
+      const base64 = String(item?.base64 || '')
+      if (!base64) {
+        errors.push('「' + filename + '」读不到内容，请用「添加附件」按钮选择')
+        continue
+      }
+      const content = Buffer.from(base64, 'base64')
+      if (content.length > MAX_ATTACHMENT_BYTES) {
+        errors.push('「' + filename + '」有 ' + formatBytes(content.length) + '，超过 25 MB 上限')
+        continue
+      }
+      attachments.push(writeStagedAttachment(filename, String(item?.contentType || ''), content))
+    } catch (err) {
+      errors.push('「' + filename + '」添加失败：' + (err instanceof Error ? err.message : String(err)))
+    }
+  }
+
+  return { attachments, errors }
 }
 
 export function removeStagedAttachments(attachments: OutgoingAttachmentInput[]): void {

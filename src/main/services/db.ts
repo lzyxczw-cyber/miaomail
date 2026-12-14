@@ -21,6 +21,9 @@ import type {
   EmailListResult,
   EmailMessage,
   EmailSummary,
+  ContactListResult,
+  ContactRecord,
+  ContactSuggestion,
   EmailTranslationResult,
   FolderCounts,
   HtmlTranslationCache,
@@ -31,6 +34,7 @@ import type {
 } from '@shared/types'
 import { decryptSecret, encryptSecret } from './secret'
 import { htmlToText, makeSnippet, toLikePattern } from './text'
+import { cleanContactName, formatRecipient, isValidEmail, normalizeEmail, parseAddressList } from '@shared/contacts'
 import { removeEmailAttachments } from './attachments'
 
 type RowObject = Record<string, SqlValue>
@@ -101,6 +105,27 @@ function serializeHtmlTranslationCache(cache: HtmlTranslationCache | undefined):
     return null
   }
   return json
+}
+
+/** 让 LIKE 查询里的用户输入按字面量匹配 */
+function escapeLikeText(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => '\\' + char)
+}
+
+/** 联系人时间统一成 ISO；坏值按当前时间处理，避免排序时比较失败 */
+function normalizeContactTime(value?: string | null): string {
+  const text = String(value || '').trim()
+  if (text) {
+    const time = Date.parse(text)
+    if (Number.isFinite(time)) return new Date(time).toISOString()
+  }
+  return new Date().toISOString()
+}
+
+function clampLimit(value: unknown, fallback: number, min: number, max: number): number {
+  const num = Math.trunc(Number(value))
+  if (!Number.isFinite(num) || num <= 0) return fallback
+  return Math.min(max, Math.max(min, num))
 }
 
 export interface SyncedRuleRecord extends AiRule {
@@ -199,6 +224,7 @@ export class DatabaseService {
     this.backfillVisibleText()
     this.normalizeFolderFlags()
     this.repairStuckSyncState()
+    this.ensureContactIndex()
     this.flush()
   }
 
@@ -319,6 +345,19 @@ export class DatabaseService {
         translated_at TEXT NOT NULL,
         PRIMARY KEY (email_id, target_lang)
       );
+
+      CREATE TABLE IF NOT EXISTS contacts (
+        email TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        sent_count INTEGER NOT NULL DEFAULT 0,
+        received_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_contacts_last_used ON contacts(last_used_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_contacts_usage ON contacts(sent_count, received_count);
     `)
   }
 
@@ -945,6 +984,7 @@ export class DatabaseService {
         email.aiProcessedAt
       ]
     )
+    if (!existing) this.indexEmailContacts(email)
     return this.getEmailById(id)!
   }
 
@@ -1048,6 +1088,7 @@ export class DatabaseService {
         email.spamReason ?? null
       ]
     )
+    this.indexEmailContacts(email)
     return { email: this.getEmailById(id)!, created: true }
   }
 
@@ -1465,6 +1506,13 @@ export class DatabaseService {
           now
         ]
       )
+    }
+    try {
+      // 草稿里输入过的地址也记进通讯录（只建档、不增加收发次数），下次写信可以联想
+      const typed = [input.toAddresses, input.ccAddresses, input.bccAddresses].filter(Boolean).join(', ')
+      if (typed.trim()) this.rememberContactsFromText(typed, 'draft')
+    } catch (err) {
+      console.warn('[db] 草稿地址收录失败', err instanceof Error ? err.message : err)
     }
     return this.getDraft(id)!
   }
@@ -2277,5 +2325,216 @@ export class DatabaseService {
     )
     this.scheduleSave()
     return result
+  }
+
+  // ---------- Contacts（本地通讯录：自动收录发件人与收件人，供写信时联想） ----------
+
+  private mapContactSuggestion(row: RowObject): ContactSuggestion {
+    return {
+      email: String(row.email || ''),
+      name: String(row.name || ''),
+      sentCount: Number(row.sent_count || 0),
+      receivedCount: Number(row.received_count || 0),
+      lastUsedAt: String(row.last_used_at || '')
+    }
+  }
+
+  private mapContactRecord(row: RowObject): ContactRecord {
+    return {
+      ...this.mapContactSuggestion(row),
+      createdAt: String(row.created_at || ''),
+      updatedAt: String(row.updated_at || '')
+    }
+  }
+
+  /** 自己的邮箱地址不进入通讯录，避免写信时总联想自己 */
+  private ownAddressSet(): Set<string> {
+    const rows = this.queryAll('SELECT email FROM accounts')
+    return new Set(rows.map((row) => normalizeEmail(String(row.email || ''))).filter(Boolean))
+  }
+
+  private upsertContact(email: string, name: string, sent: number, received: number, usedAt: string): void {
+    const now = new Date().toISOString()
+    this.runSql(
+      `INSERT INTO contacts (email, name, sent_count, received_count, last_used_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(email) DO UPDATE SET
+         name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE contacts.name END,
+         sent_count = contacts.sent_count + excluded.sent_count,
+         received_count = contacts.received_count + excluded.received_count,
+         last_used_at = CASE WHEN excluded.last_used_at > contacts.last_used_at THEN excluded.last_used_at ELSE contacts.last_used_at END,
+         updated_at = excluded.updated_at`,
+      [email, name, sent, received, usedAt, now, now]
+    )
+  }
+
+  /**
+   * 记录一批地址。direction = 'sent' 表示用户把它们作为收件人发出去过，
+   * 'received' 表示它们是来信的发件人。自己的账号与不合法的地址会被忽略。
+   */
+  rememberContactsFromText(
+    raw: string | null | undefined,
+    direction: 'sent' | 'received' | 'draft',
+    at?: string
+  ): number {
+    const entries = parseAddressList(raw)
+    if (entries.length === 0) return 0
+    const own = this.ownAddressSet()
+    const usedAt = normalizeContactTime(at)
+    let changed = 0
+    for (const entry of entries) {
+      if (!entry.email || own.has(entry.email)) continue
+      this.upsertContact(
+        entry.email,
+        entry.name,
+        direction === 'sent' ? 1 : 0,
+        direction === 'received' ? 1 : 0,
+        usedAt
+      )
+      changed += 1
+    }
+    return changed
+  }
+
+  /** 邮件入库时顺手收录地址；垃圾邮件、草稿、回收站不收录 */
+  private indexEmailContacts(email: {
+    folder?: string | null
+    fromName?: string | null
+    fromAddress?: string | null
+    toAddresses?: string | null
+    ccAddresses?: string | null
+    date?: string | null
+    spamReason?: string | null
+    isDeleted?: boolean
+  }): void {
+    try {
+      const folder = String(email.folder || '')
+      if (!folder || email.isDeleted) return
+      if (folder === 'Drafts' || folder === 'Trash' || folder === 'Junk') return
+      if (folder === 'Sent') {
+        this.rememberContactsFromText(email.toAddresses || '', 'sent', email.date || undefined)
+        this.rememberContactsFromText(email.ccAddresses || '', 'sent', email.date || undefined)
+        return
+      }
+      if (email.spamReason) return
+      const from = String(email.fromAddress || '').trim()
+      if (!from) return
+      this.rememberContactsFromText(formatRecipient(email.fromName || '', from), 'received', email.date || undefined)
+    } catch (err) {
+      // 通讯录只是辅助功能，收录失败不能影响邮件入库/同步
+      console.warn('[db] 通讯录收录失败', err instanceof Error ? err.message : err)
+    }
+  }
+
+  /** 首次升级到带通讯录的版本时，从已有邮件回填一次 */
+  private ensureContactIndex(): void {
+    if (this.getSettingRaw('contacts_backfilled') === '1') return
+    try {
+      this.backfillContacts()
+      this.setSettingRaw('contacts_backfilled', '1')
+    } catch (err) {
+      console.warn('[db] 通讯录回填失败，下次启动重试', err instanceof Error ? err.message : err)
+    }
+  }
+
+  private backfillContacts(): void {
+    const own = this.ownAddressSet()
+    const stats = new Map<string, { name: string; sent: number; received: number; lastUsedAt: string }>()
+    const bump = (name: string, rawEmail: string, direction: 'sent' | 'received', at?: string): void => {
+      const email = normalizeEmail(rawEmail)
+      if (!email || !isValidEmail(email) || own.has(email)) return
+      const current = stats.get(email) || { name: '', sent: 0, received: 0, lastUsedAt: '' }
+      const cleanName = cleanContactName(name)
+      if (cleanName) current.name = cleanName
+      if (direction === 'sent') current.sent += 1
+      else current.received += 1
+      const time = normalizeContactTime(at)
+      if (!current.lastUsedAt || time > current.lastUsedAt) current.lastUsedAt = time
+      stats.set(email, current)
+    }
+
+    const receivedRows = this.queryAll(
+      `SELECT from_name, from_address, date FROM emails
+       WHERE is_deleted = 0 AND from_address <> ''
+         AND folder NOT IN ('Sent', 'Drafts', 'Trash', 'Junk')
+         AND (spam_reason IS NULL OR spam_reason = '')
+       ORDER BY date ASC`
+    )
+    for (const row of receivedRows) {
+      bump(String(row.from_name || ''), String(row.from_address || ''), 'received', String(row.date || ''))
+    }
+
+    const sentRows = this.queryAll(
+      "SELECT to_addresses, cc_addresses, date FROM emails WHERE is_deleted = 0 AND folder = 'Sent' ORDER BY date ASC"
+    )
+    for (const row of sentRows) {
+      for (const entry of parseAddressList(String(row.to_addresses || ''))) {
+        bump(entry.name, entry.email, 'sent', String(row.date || ''))
+      }
+      for (const entry of parseAddressList(String(row.cc_addresses || ''))) {
+        bump(entry.name, entry.email, 'sent', String(row.date || ''))
+      }
+    }
+
+    if (stats.size === 0) return
+    this.db.run('BEGIN')
+    try {
+      for (const [email, stat] of stats) {
+        this.upsertContact(email, stat.name, stat.sent, stat.received, stat.lastUsedAt)
+      }
+      this.db.run('COMMIT')
+      this.scheduleSave()
+    } catch (err) {
+      this.db.run('ROLLBACK')
+      throw err
+    }
+  }
+
+  /** 写信时的收件人联想：空查询返回最近联系人，否则按姓名/邮箱模糊匹配 */
+  searchContacts(query: string, limit = 8): ContactSuggestion[] {
+    const q = String(query || '').trim().toLowerCase()
+    const max = clampLimit(limit, 8, 1, 50)
+    if (!q) {
+      return this.queryAll(
+        'SELECT * FROM contacts ORDER BY last_used_at DESC, (sent_count * 2 + received_count) DESC LIMIT ?',
+        [max]
+      ).map((row) => this.mapContactSuggestion(row))
+    }
+    const like = '%' + escapeLikeText(q) + '%'
+    const prefix = escapeLikeText(q) + '%'
+    return this.queryAll(
+      `SELECT * FROM contacts
+       WHERE email LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'
+       ORDER BY
+         CASE WHEN email LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END,
+         (sent_count * 2 + received_count) DESC,
+         last_used_at DESC
+       LIMIT ?`,
+      [like, like, prefix, prefix, max]
+    ).map((row) => this.mapContactSuggestion(row))
+  }
+
+  /** 通讯录管理页：支持搜索与分页 */
+  listContacts(query = '', limit = 200, offset = 0): ContactListResult {
+    const q = String(query || '').trim().toLowerCase()
+    const max = clampLimit(limit, 200, 1, 500)
+    const skip = Math.max(0, Math.trunc(Number(offset) || 0))
+    const where = q ? `WHERE email LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'` : ''
+    const params = q ? ['%' + escapeLikeText(q) + '%', '%' + escapeLikeText(q) + '%'] : []
+    const total = Number(this.queryOne(`SELECT COUNT(*) AS cnt FROM contacts ${where}`, params)?.cnt || 0)
+    const rows = this.queryAll(
+      `SELECT * FROM contacts ${where}
+       ORDER BY (sent_count * 2 + received_count) DESC, last_used_at DESC, email ASC
+       LIMIT ? OFFSET ?`,
+      [...params, max, skip]
+    )
+    return { contacts: rows.map((row) => this.mapContactRecord(row)), total }
+  }
+
+  deleteContact(email: string): boolean {
+    const target = normalizeEmail(email)
+    if (!target) return false
+    this.runSql('DELETE FROM contacts WHERE email = ?', [target])
+    return true
   }
 }
