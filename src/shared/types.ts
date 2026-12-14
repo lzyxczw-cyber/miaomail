@@ -355,6 +355,28 @@ export interface HtmlTranslationBatchResult {
   translations: Array<{ id: number; text: string }>
 }
 
+/** 通讯录里的一个地址（渲染进程做收件人联想） */
+export interface ContactSuggestion {
+  email: string
+  name: string
+  /** 作为收件人发送过多少次 */
+  sentCount: number
+  /** 作为来信发件人出现过多少次 */
+  receivedCount: number
+  lastUsedAt: string
+}
+
+/** 通讯录管理页使用的完整记录 */
+export interface ContactRecord extends ContactSuggestion {
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ContactListResult {
+  contacts: ContactRecord[]
+  total: number
+}
+
 export type AgentTarget =
   | 'cursor'
   | 'claude-code'

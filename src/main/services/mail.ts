@@ -657,6 +657,7 @@ export class MailService {
     if (account.smtpHost === 'smtp.demo.local') {
       const fakeId = `<demo-sent-${randomUUID()}@miaomail.local>`
       this.saveSentCopy(account, normalizedInput, fakeId)
+      this.rememberBccRecipients(normalizedInput.bcc)
       if (normalizedInput.draftId) this.db.deleteDraft(normalizedInput.draftId)
       removeStagedAttachments(normalizedInput.attachments || [])
       this.db.logAction(actor, 'send_email', fakeId, `Demo send to ${normalizedInput.to}`)
@@ -691,6 +692,7 @@ export class MailService {
 
     const messageId = info.messageId || `<sent-${Date.now()}@${account.smtpHost}>`
     this.saveSentCopy(account, normalizedInput, messageId)
+    this.rememberBccRecipients(normalizedInput.bcc)
     if (normalizedInput.draftId) this.db.deleteDraft(normalizedInput.draftId)
     removeStagedAttachments(normalizedInput.attachments || [])
     await this.appendToSent(account, normalizedInput, attachments, messageId)
@@ -816,6 +818,17 @@ export class MailService {
       }
     } catch (err) {
       console.warn('[mail] 草稿同步到服务器失败（本地已保存）', err instanceof Error ? err.message : err)
+    }
+  }
+
+  /** 密送地址不会写进本地「已发送」副本，发送成功后单独收录到通讯录 */
+  private rememberBccRecipients(bcc: string | undefined): void {
+    if (!bcc || !bcc.trim()) return
+    try {
+      this.db.rememberContactsFromText(bcc, 'sent')
+    } catch (err) {
+      // 邮件已经发出，通讯录收录失败不能反过来影响发送结果
+      console.warn('[mail] 密送地址收录失败', err instanceof Error ? err.message : err)
     }
   }
 
